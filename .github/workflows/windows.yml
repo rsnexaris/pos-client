@@ -1,0 +1,31 @@
+name: Cashier and kitchen for Windows
+on:
+  push:
+    branches: ['windows-build/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Flutter matching the Mac project
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
+          git clone --depth 1 --branch 3.50.0 https://github.com/flutter/flutter.git $sdk
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter installation failed' }
+          "$sdk\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Test and package the staff application
+        shell: pwsh
+        run: ./tools/windows-release.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Restaurant-POS-Windows-x64
+          path: dist/Restaurant-POS-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,809 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { Duplex } = require("node:stream");
+const { createServer } = require("node:http");
+const { randomBytes } = require("node:crypto");
+const { join } = require("node:path");
+const fs = require("node:fs");
+const dir = fs.mkdtempSync(join(require("node:os").tmpdir(), "pos-"));
+Object.assign(process.env, {
+  DATABASE_FILENAME: join(dir, "test.db"),
+  SEED_MENUS: "true",
+  AISIR_STAFF_KEY: "veg",
+  AISIR_KIOSK_KEY: "veg-guest",
+  STAFF_KEY: "staff",
+  KIOSK_KEY: "guest",
+  STRAPI_TELEMETRY_DISABLED: "true",
+});
+test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t) => {
+  const app = require("@strapi/strapi").createStrapi({
+    serveAdminPanel: false,
+  });
+  await app.load();
+  app.server.mount();
+  t.after(async () => {
+    await app.destroy();
+    fs.rmSync(dir, { recursive: true });
+  });
+  const server = createServer(app.server.app.callback());
+  // Feed HTTP into Node's parser without binding a TCP port.
+  async function request(status, body, path, key = "") {
+    const raw = await new Promise((resolve, reject) => {
+      let out = "";
+      const socket = new Duplex({
+        read() {},
+        write(chunk, _, done) {
+          out += chunk;
+          done();
+        },
+        final(done) {
+          resolve(out);
+          done();
+        },
+      });
+      socket.on("error", reject);
+      server.emit("connection", socket);
+      const data = body ? JSON.stringify(body) : "";
+      socket.push(
+        [
+          (body ? "POST" : "GET") + " " + path + " HTTP/1.1",
+          "Host: localhost",
+          "Authorization: Bearer " + key,
+          "Connection: close",
+          "Content-Type: application/json",
+          "Content-Length: " + Buffer.byteLength(data),
+          "",
+          data,
+        ].join("\r\n"),
+      );
+    });
+    assert.equal(
+      Number(raw.split(" ")[1]),
+      status,
+      path + " returned " + raw.split(" ")[1],
+    );
+    if (path.startsWith("/office/")) return raw;
+    return JSON.parse(raw.split("\r\n\r\n")[1]);
+  }
+  await t.test("Strapi serves the office bundle", async () => {
+    assert.match(
+      await request(200, null, "/office/index.html"),
+      /Restaurant Office/,
+    );
+    assert.match(await request(200, null, "/office/app.js"), /office-api/);
+    assert.match(await request(200, null, "/office/office.css"), /workspace/);
+  });
+  const call = (status, body, path = "", key = "staff") =>
+    request(status, body, "/api/pos" + path, key);
+  await call(401, null, "", "bad");
+  const guest = await call(200, null, "", "guest");
+  assert.equal(guest.orders, undefined);
+  assert.equal(guest.outletName, "Coastal 24");
+  assert.equal(guest.menu.length, 115);
+  const veg = await call(200, null, "", "veg-guest");
+  assert.equal(veg.outletName, "Aisir Veg");
+  assert.equal(veg.menu.length, 154);
+  assert.equal(veg.orders, undefined);
+  const line = (menu, title, qty) => {
+    const { id, price } = menu.find((d) => d.title === title);
+    return { id, price, qty };
+  };
+  const dosa = line(guest.menu, "Neer Dosa (2 pcs)", 2);
+  const { id, price } = dosa;
+  const payload = {
+    key: randomBytes(16).toString("hex"),
+    seat: "Table 4",
+    items: [
+      dosa,
+      line(guest.menu, "Kundapura Chicken Ghee Roast", 1),
+      line(guest.menu, "Fresh Lime Soda", 1),
+    ],
+  };
+  await call(400, payload, "", "guest");
+  await call(400, { ...payload, items: [{ id, price, qty: -1 }] });
+  await call(409, { ...payload, items: [{ id, price: 1, qty: 2 }] });
+  await t.test(
+    "a failed second line rolls back the header and first line",
+    async () => {
+      const db = app.db.connection;
+      await db.raw(
+        "CREATE TRIGGER simulate_failure BEFORE INSERT ON ticket_lines WHEN NEW.position=2 BEGIN SELECT RAISE(ABORT,'test rollback'); END",
+      );
+      try {
+        await call(500, payload);
+        assert.equal((await db("sales_tickets")).length, 0);
+        assert.equal((await db("ticket_lines")).length, 0);
+      } finally {
+        await db.raw("DROP TRIGGER simulate_failure");
+      }
+    },
+  );
+  const saved = await call(200, payload);
+  assert.equal(saved.total, 48800);
+  await t.test(
+    "Content Manager shows outlets and protected ticket details",
+    async () => {
+      const cm = app.plugin("content-manager");
+      const types = cm.service("content-types");
+      const docs = cm.service("document-manager");
+      const uid = "api::ticket.ticket";
+      const outletUid = "api::outlet.outlet";
+      const visible = types.findDisplayedContentTypes().map((type) => type.uid);
+      for (const name of [uid, outletUid, "api::dish.dish"])
+        assert.ok(visible.includes(name));
+      for (const name of ["category", "station", "ticket-line", "payment"]) {
+        assert.ok(visible.includes("api::" + name + "." + name));
+      }
+      const userConfig = await types.findConfiguration(
+        types.findContentType("api::pos-user.pos-user"),
+      );
+      for (const field of [
+        "name",
+        "passkey",
+        "persona",
+        "outlet",
+        "station",
+        "active",
+      ])
+        assert.ok(
+          userConfig.layouts.edit.flat().some((x) => x.name === field),
+          "Missing user field " + field,
+        );
+      const outlets = await docs.findMany({}, outletUid);
+      assert.deepEqual(outlets.map((o) => o.name).sort(), [
+        "Aisir Veg",
+        "Coastal 24",
+      ]);
+      const model = types.findContentType(uid);
+      assert.equal(model.attributes.requestKey, undefined);
+      assert.equal(model.attributes.fingerprint, undefined);
+      const config = await types.findConfiguration(model);
+      assert.ok(config.layouts.list.includes("stage"));
+      assert.equal(config.metadatas.total, undefined);
+      const page = await docs.findPage({}, uid);
+      const { documentId } = page.results.find((row) => row.id === saved.id);
+      const order = await docs.findOne(documentId, uid, {
+        populate: ["lines", "outlet"],
+      });
+      assert.equal(order.stage, "Queued");
+      assert.equal(order.lines.length, 3);
+      assert.equal(order.outlet.code, "coastal24");
+      assert.equal(
+        order.lines.reduce((n, l) => n + l.quantity * l.unitPrice, 0),
+        saved.total,
+      );
+      await assert.rejects(
+        app.documents(uid).update({
+          documentId,
+          data: { stage: "Paid" },
+        }),
+        /Read only/,
+      );
+      await assert.rejects(
+        app.documents(uid).delete({ documentId }),
+        /Read only/,
+      );
+      await assert.rejects(
+        app.documents(outletUid).delete({
+          documentId: outlets[0].documentId,
+        }),
+        /Read only/,
+      );
+    },
+  );
+  const takeaway = {
+    key: payload.key,
+    seat: "Takeaway",
+    items: [line(veg.menu, "Idli Vada", 2), line(veg.menu, "Filter Coffee", 2)],
+  };
+  await call(409, { ...payload, seat: "Takeaway" }, "", "veg-guest");
+  const second = await call(200, takeaway, "", "veg-guest");
+  assert.equal(second.total, 20000);
+  assert.deepEqual(await call(200, takeaway, "", "veg-guest"), second);
+  assert.deepEqual(
+    (await call(200)).orders.map((o) => o.id),
+    [saved.id],
+  );
+  assert.deepEqual(
+    (await call(200, null, "", "veg")).orders.map((o) => o.id),
+    [second.id],
+  );
+  await call(409, { stage: "Queued" }, "/" + saved.id, "veg");
+  await call(409, { stage: "Queued" }, "/" + second.id);
+  for (const stage of ["Queued", "Preparing", "Ready", "Served"]) {
+    const result = await call(
+      200,
+      { stage, cash: second.total },
+      "/" + second.id,
+      "veg",
+    );
+    if (stage === "Served") assert.equal(result.stage, "Paid");
+  }
+  assert.equal((await call(200)).cash, 0);
+  const vegReport = await call(200, null, "", "veg");
+  assert.equal(vegReport.cash, 20000);
+  assert.equal(vegReport.count, 1);
+  assert.deepEqual(vegReport.orders, []);
+  assert.deepEqual(await call(200, payload), saved);
+  await call(409, { ...payload, seat: "Table 3" });
+  await t.test(
+    "menu edits preserve sale details and changing a line is forbidden",
+    async () => {
+      const db = app.db.connection;
+      const original = await db("menu_items").where({ id }).first();
+      const docs = app.documents("api::dish.dish");
+      await docs.update({
+        documentId: original.document_id,
+        data: { title: "New price test", price: price + 100 },
+      });
+      const order = (await call(200)).orders[0];
+      assert.equal(order.total, saved.total);
+      assert.equal(order.lines[0].title, original.title);
+      assert.equal(order.lines[0].price, price);
+      await assert.rejects(
+        db("ticket_lines")
+          .where({ ticket_id: saved.id })
+          .update({ quantity: 1 }),
+        /Immutable/,
+      );
+      await assert.rejects(
+        db("ticket_lines").insert({
+          ticket_id: saved.id,
+          position: 4,
+          dish_id: veg.menu[0].id,
+          station_id: original.station_id,
+          sold_title: "Foreign",
+          quantity: 1,
+          unit_price: 100,
+        }),
+        /Invalid ticket_lines/,
+      );
+      await docs.update({
+        documentId: original.document_id,
+        data: { title: original.title, price },
+      });
+    },
+  );
+  const path = "/" + saved.id;
+  await call(403, { stage: "Queued" }, path, "guest");
+  await call(409, { stage: "Ready" }, path);
+  for (const stage of ["Queued", "Preparing", "Ready"])
+    await call(200, { stage }, path);
+  await call(409, { stage: "Served", cash: 1 }, path);
+  const cash = { stage: "Served", cash: saved.total };
+  await call(200, cash, path);
+  await call(409, cash, path);
+  const payment = await app.db
+    .connection("payments")
+    .where({ ticket_id: saved.id })
+    .first();
+  assert.equal(payment.amount, saved.total);
+  await assert.rejects(
+    app.db.connection("payments").insert({
+      ticket_id: saved.id,
+      paid_at: Date.now(),
+      method: "Cash",
+      amount: saved.total,
+    }),
+    /UNIQUE/,
+  );
+  assert.deepEqual(await app.db.connection.raw("PRAGMA foreign_key_check"), []);
+  const report = await call(200);
+  assert.equal(report.cash, saved.total);
+  assert.equal(report.count, 1);
+  assert.deepEqual(report.orders, []);
+  console.log("Paid and reconciled", saved, second);
+  await call(200, { ...payload, seat: "Takeaway" }, "", "guest");
+  assert.equal((await call(200)).orders.length, 1);
+  const dishes = app.db.query("api::dish.dish");
+  await t.test(
+    "Content Manager creates dishes with document links",
+    async () => {
+      const docs = app.documents("api::dish.dish");
+      const populate = ["outlet", "category", "station"];
+      const original = await docs.findFirst({ populate });
+      const data = { title: "Admin link test", price: 12300, available: false };
+      for (const key of populate)
+        data[key] = { connect: [{ documentId: original[key].documentId }] };
+      const created = await docs.create({ data, populate });
+      for (const key of populate)
+        assert.equal(created[key].id, original[key].id);
+      const other = await app
+        .documents("api::category.category")
+        .findFirst({ filters: { id: { $ne: original.category.id } } });
+      const changed = await docs.update({
+        documentId: created.documentId,
+        populate,
+        data: {
+          category: {
+            disconnect: [{ documentId: original.category.documentId }],
+            connect: [{ documentId: other.documentId }],
+          },
+          outlet: { connect: [], disconnect: [] },
+        },
+      });
+      assert.equal(changed.category.id, other.id);
+      assert.equal(changed.outlet.id, created.outlet.id);
+    },
+  );
+  const foreign = veg.menu[0];
+  assert.equal(
+    (await call(200)).menu.some((d) => d.id === foreign.id),
+    false,
+  );
+  await call(409, {
+    ...payload,
+    key: "f".repeat(32),
+    items: [{ id: foreign.id, price: foreign.price, qty: 1 }],
+  });
+  await dishes.update({ where: { id }, data: { available: false } });
+  assert.equal(
+    (await call(200)).menu.some((d) => d.id === id),
+    false,
+  );
+  await call(409, { ...payload, key: "a".repeat(32) });
+  assert.deepEqual(await call(200, payload), saved);
+
+  await t.test(
+    "owner billing, cost history, expense corrections and permissions",
+    async (t) => {
+      const base = "/office-api";
+      await request(401, null, base + "/outlets", "staff");
+      async function login(code) {
+        const role = await app.db
+          .query("admin::role")
+          .findOne({ where: { code } });
+        const credentials = {
+          email: code + "@example.test",
+          password: randomBytes(20).toString("hex") + "Aa!",
+        };
+        await app.admin.services.user.create({
+          ...credentials,
+          firstname: "Test",
+          lastname: "Operator",
+          roles: [role.id],
+          isActive: true,
+        });
+        return (await request(200, credentials, "/admin/login")).data.token;
+      }
+      const limited = await login("strapi-editor");
+      await request(403, null, base + "/outlets", limited);
+      const token = await login("strapi-super-admin");
+      const { outlets, today } = await request(
+        200,
+        null,
+        base + "/outlets",
+        token,
+      );
+      assert.equal(outlets.length, 2);
+      const owner = (path, body = null, status = 200, outlet = "coastal24") =>
+        request(status, body, base + "/" + outlet + path, token);
+      const product = {
+        title: "Owner test dosa",
+        price: 14500,
+        cost: 4200,
+        category: "Test breakfast",
+        station: "Dosa",
+        available: true,
+      };
+      const { id } = await owner("/products", product);
+      const report = await owner("/report");
+      const dish = report.products.find((d) => d.id === id);
+      assert.equal(dish.cost, 4200);
+      assert.equal(
+        (await call(200)).menu.find((d) => d.id === id).price,
+        14500,
+      );
+      const edit = { ...dish, cost: 5000, price: 15000, available: false };
+      await owner("/products", edit, 404, "aisirveg");
+      const ticket = await owner("/tickets", {
+        key: randomBytes(16).toString("hex"),
+        seat: "Table 12",
+        items: [{ id, price: 14500, qty: 2 }],
+      });
+      await owner("/products", edit);
+      await owner("/products", edit, 409);
+      for (const stage of ["Queued", "Preparing", "Ready", "Served"])
+        await owner("/tickets/" + ticket.id, { stage, cash: 29000 });
+      const input = {
+        key: randomBytes(16).toString("hex"),
+        date: today,
+        category: "Utilities",
+        description: "Power",
+        amount: 12500,
+      };
+      const exp = await owner("/expenses", input);
+      assert.deepEqual(await owner("/expenses", input), exp);
+      const after = await owner("/report");
+      assert.equal(after.expenses.length, 1);
+      assert.deepEqual(
+        after.comparison.map((c) => [c.code, c.bills, c.sales, c.spend]),
+        [
+          ["coastal24", 2, 77800, 12500],
+          ["aisirveg", 1, 20000, 0],
+        ],
+      );
+      assert.equal(
+        after.bills.find((b) => b.id === ticket.id).lines[0].cost,
+        4200,
+      );
+      assert.equal(after.products.find((d) => d.id === id).cost, 5000);
+      await owner(
+        "/expenses/" + exp.id + "/void",
+        { reason: "Duplicate" },
+        409,
+        "aisirveg",
+      );
+      await owner("/expenses/" + exp.id + "/void", { reason: "Duplicate" });
+      assert.equal(
+        (await owner("/report")).expenses[0].voidReason,
+        "Duplicate",
+      );
+      await owner("/report?from=2026-02-31", null, 400);
+      await t.test(
+        "mixed station order, scoped completion and revocation",
+        async () => {
+          const configure = (body) => owner("/devices", body, 200, "aisirveg");
+          await configure({
+            action: "route",
+            category: "Coffee, Tea & Milk",
+            station: "Tea / Coffee",
+          });
+          const assign = async (station) =>
+            (
+              await configure({
+                action: "assign",
+                label: station + " tablet",
+                station,
+              })
+            ).key;
+          const tea = await assign("Tea / Coffee"),
+            griddle = await assign("Dosa");
+          const display = (key, body = null, status = 200) =>
+            call(status, body, "/station", key);
+          await display("veg", null, 401);
+          await call(401, null, "", tea);
+          const mixed = {
+            key: randomBytes(16).toString("hex"),
+            seat: "Table 7",
+            note: "Less sugar",
+            items: [
+              line(veg.menu, "Filter Coffee", 2),
+              line(veg.menu, "Benne Dosa", 1),
+            ],
+          };
+          const ticket = await call(200, mixed, "", "veg");
+          const done = { id: ticket.id };
+          await configure({
+            action: "route",
+            category: "Coffee, Tea & Milk",
+            station: "Bar",
+          });
+          const drink = await display(tea);
+          assert.deepEqual(drink.orders[0].lines, [
+            { title: "Filter Coffee", qty: 2 },
+          ]);
+          assert.equal(drink.orders[0].seat, "Table 7");
+          assert.equal(drink.orders[0].note, mixed.note);
+          assert.equal(drink.cash, undefined);
+          await display(tea, { id: saved.id }, 404);
+          await display(tea, done);
+          assert.deepEqual((await display(tea, done)).orders, []);
+          assert.deepEqual((await display(griddle)).orders[0].lines, [
+            { title: "Benne Dosa", qty: 1 },
+          ]);
+          const getStage = async () =>
+            (await call(200, null, "", "veg")).orders.find(
+              (o) => o.id === ticket.id,
+            ).stage;
+          assert.equal(await getStage(), "Preparing");
+          await display(griddle, done);
+          assert.equal(await getStage(), "Ready");
+          const report = await owner("/report", null, 200, "aisirveg");
+          assert.equal(report.devices.length, 2);
+          const revoke = {
+            action: "revoke",
+            id: report.devices.find((d) => d.station === "Dosa").id,
+          };
+          await owner("/devices", revoke, 404);
+          await configure(revoke);
+          await display(griddle, null, 401);
+        },
+      );
+      await t.test(
+        "create outlet and named POS login through Content Manager",
+        async () => {
+          const root = "/content-manager/collection-types/api::";
+          const outlet = await request(
+            201,
+            {
+              name: "North",
+              code: "north",
+              currency: "INR",
+              timezone: "Asia/Kolkata",
+            },
+            root + "outlet.outlet",
+            token,
+          );
+          const passkey = "Admin-created.test";
+          const account = await request(
+            201,
+            {
+              name: "North captain",
+              passkey,
+              persona: "Captain",
+              active: true,
+              outlet: { connect: [{ documentId: outlet.data.documentId }] },
+            },
+            root + "pos-user.pos-user",
+            token,
+          );
+          assert.equal(account.data.passkey, undefined);
+          const logged = await call(
+            200,
+            { name: "North captain", passkey },
+            "/login",
+            "",
+          );
+          assert.equal(
+            (await call(200, null, "", logged.token)).outlet,
+            "north",
+          );
+        },
+      );
+      await request(200, {}, "/admin/logout", token);
+      await request(401, null, base + "/outlets", token);
+    },
+  );
+  await t.test(
+    "mobile sync is transactional, time-preserving and retry-safe",
+    async () => {
+      const at = Date.now() - 86400000;
+      const uid = () => randomBytes(16).toString("hex");
+      const key = uid();
+      const dish = (await call(200)).menu[0];
+      const body = {
+        key,
+        seat: "Table 8",
+        note: "Offline",
+        items: [{ id: dish.id, price: dish.price, qty: 2 }],
+      };
+      const batch = {
+        outlet: "coastal24",
+        ticketId: null,
+        events: [
+          { key, at, body },
+          ...["Queued", "Preparing", "Ready", "Served"].map((stage, i) => ({
+            key: uid(),
+            at: at + 1000 * (i + 1),
+            body: { stage, ...(i === 3 ? { cash: dish.price * 2 } : {}) },
+          })),
+        ],
+      };
+      await call(403, batch, "/sync", "guest");
+      await call(403, batch, "/sync", "veg");
+      const invalid = structuredClone(batch);
+      invalid.events[4].body.cash = 1;
+      await call(409, invalid, "/sync");
+      const db = app.db.connection;
+      assert.equal(
+        await db("sales_tickets").where({ request_key: key }).first(),
+        undefined,
+      );
+      assert.equal(
+        await db("mobile_events").where({ event_key: key }).first(),
+        undefined,
+      );
+      const ack = await call(200, batch, "/sync");
+      assert.equal(ack.stage, "Paid");
+      assert.deepEqual(
+        ack.ack,
+        batch.events.map((e) => e.key),
+      );
+      assert.deepEqual(await call(200, batch, "/sync"), ack);
+      assert.equal(
+        (await db("sales_tickets").where({ id: ack.id }).first()).created_at,
+        at,
+      );
+      const payments = await db("payments").where({ ticket_id: ack.id });
+      assert.equal(payments.length, 1);
+      assert.equal(payments[0].paid_at, at + 4000);
+      assert.equal(
+        (await call(200)).orders.some((o) => o.id === ack.id),
+        false,
+      );
+      await call(409, invalid, "/sync");
+      const altered = structuredClone(batch);
+      altered.events[0].body.note = "different";
+      await call(409, altered, "/sync");
+      // A server ticket can advance on a phone. A different device cannot
+      // settle it again, even if the original acknowledgement was lost.
+      const serverTicket = await call(200, { ...body, key: uid() });
+      const updates = {
+        ...batch,
+        ticketId: serverTicket.id,
+        events: batch.events
+          .slice(1)
+          .map((e) => ({ ...e, key: uid(), at: Date.now() })),
+      };
+      await call(409, { ...updates, outlet: "aisirveg" }, "/sync", "veg");
+      const result = await call(200, updates, "/sync");
+      assert.equal(result.stage, "Paid");
+      assert.deepEqual(await call(200, updates, "/sync"), result);
+      await call(
+        409,
+        { ...updates, events: [{ ...updates.events[3], key: uid() }] },
+        "/sync",
+      );
+      const stale = uid();
+      await call(
+        409,
+        {
+          ...batch,
+          events: [
+            {
+              key: stale,
+              at,
+              body: {
+                ...body,
+                key: stale,
+                items: [{ id: dish.id, price: 1, qty: 1 }],
+              },
+            },
+          ],
+        },
+        "/sync",
+      );
+    },
+  );
+  await t.test(
+    "named accounts, outlet creation, permissions, station alerts and revocation",
+    async () => {
+      const outlets = app.documents("api::outlet.outlet");
+      const accounts = app.documents("api::pos-user.pos-user");
+      const shop = await outlets.create({
+        data: { code: "central", name: "Central" },
+      });
+      assert.equal(shop.currency, "INR");
+      await assert.rejects(
+        outlets.update({ documentId: shop.documentId, data: { code: "west" } }),
+        /cannot change/,
+      );
+      const vegOutlet = await outlets.findFirst({
+        filters: { code: "aisirveg" },
+      });
+      const kitchen = await app
+        .documents("api::station.station")
+        .findFirst({ filters: { name: "Dosa" } });
+      const passkey = "Test-only.123";
+      const create = (name, persona, outlet = vegOutlet, extra = {}) =>
+        accounts.create({
+          data: {
+            name,
+            persona,
+            passkey,
+            outlet: { connect: [{ documentId: outlet.documentId }] },
+            ...extra,
+          },
+        });
+      const login = async (name, status = 200, password = passkey) =>
+        (await call(status, { name, passkey: password }, "/login", "")).token;
+      await assert.rejects(
+        create("Short", "Captain", shop, { passkey: "bad" }),
+        /passkey/,
+      );
+      await assert.rejects(create("No station", "Kitchen"), /station/);
+      const captain = await create("Ravi", "Captain");
+      await create("Second Captain", "Captain");
+      await create("Elsewhere", "Captain", shop);
+      await create("Chef", "Kitchen", vegOutlet, {
+        station: { connect: [{ documentId: kitchen.documentId }] },
+      });
+      await create("Counter", "Cashier");
+      await create("Store", "StoreAdmin");
+      await create("Owner", "BusinessOwner");
+      await create("Self", "Kiosk");
+      await login("Ravi", 401, "wrong");
+      const token = await login("Ravi"),
+        second = await login("Second Captain"),
+        other = await login("Elsewhere"),
+        cook = await login("Chef");
+      const read = (key) => call(200, null, "", key);
+      assert.equal((await read(other)).outlet, "central");
+      assert.equal((await read(await login("Self"))).orders, undefined);
+      assert.equal((await read(await login("Store"))).daily.length, 1);
+      assert.equal((await read(await login("Owner"))).daily.length, 4);
+      const cashier = await login("Counter");
+      assert.equal((await read(cashier)).daily, undefined);
+      assert.equal((await read(cashier)).alerts, undefined);
+      const view = await read(token);
+      assert.equal(view.cash, undefined);
+      assert.equal(view.persona, "Captain");
+      assert.ok(!JSON.stringify(view).includes(passkey));
+      await call(403, { events: [] }, "/sync", token);
+      const order = await call(
+        200,
+        {
+          key: randomBytes(16).toString("hex"),
+          seat: "Table 19",
+          items: [
+            line(veg.menu, "Filter Coffee", 1),
+            line(veg.menu, "Benne Dosa", 2),
+          ],
+        },
+        "",
+        token,
+      );
+      const path = "/" + order.id;
+      await call(403, { stage: "Queued" }, path, token);
+      await call(403, { stage: "Served", cash: order.total }, path, token);
+      const feed = (key, cursor = "") =>
+        call(200, null, "/notifications?cursor=" + cursor, key);
+      await call(403, null, "/notifications", cashier);
+      const baseQueue = await feed(token);
+      const push = feed(token, baseQueue.cursor);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      await call(200, { id: order.id }, "/station", cook);
+      const pushed = await push;
+      assert.notEqual(pushed.cursor, baseQueue.cursor);
+      assert.equal(
+        pushed.alerts.filter((a) => a.ticket === order.id).length,
+        1,
+      );
+      assert.deepEqual((await feed(other)).alerts, []);
+      await call(200, { id: order.id }, "/station", cook);
+      const pending = async (key) =>
+        (await read(key)).alerts.filter((a) => a.ticket === order.id);
+      assert.equal((await pending(token)).length, 1);
+      const [notice] = await pending(token);
+      assert.equal(notice.station, "Dosa");
+      assert.equal(notice.seat, "Table 19");
+      assert.deepEqual(notice.items, [{ qty: 2, title: "Benne Dosa" }]);
+      assert.deepEqual(await pending(other), []);
+      await call(409, notice, "/pickup", other);
+      await call(403, notice, "/pickup", cashier);
+      const removal = feed(second, pushed.cursor);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      await call(200, notice, "/pickup", token);
+      assert.equal(
+        (await removal).alerts.some((a) => a.ticket === order.id),
+        false,
+      );
+      await call(409, notice, "/pickup", second);
+      assert.deepEqual(await pending(second), []);
+      await call(200, { stage: "Preparing" }, path, cashier);
+      assert.equal((await pending(token))[0].station, "Bar");
+      await call(200, { stage: "Ready" }, path, token);
+      assert.deepEqual(await pending(token), []);
+      await accounts.update({
+        documentId: captain.documentId,
+        data: { persona: "Cashier" },
+      });
+      await call(401, null, "", token);
+      const expired = await login("Ravi");
+      await app.db
+        .connection("pos_credentials")
+        .where({ digest: require("../pos/users").digest(expired) })
+        .update({ expires: Date.now() - 1 });
+      await call(401, null, "", expired);
+      const fresh = await login("Ravi");
+      assert.equal((await read(fresh)).persona, "Cashier");
+      await call(200, {}, "/logout", fresh);
+      await call(401, null, "", fresh);
+      const reset = await login("Ravi");
+      await accounts.update({
+        documentId: captain.documentId,
+        data: { passkey: "replacement.123" },
+      });
+      await call(401, null, "", reset);
+      await login("Ravi", 401);
+      await login("Ravi", 200, "replacement.123");
+      await accounts.update({
+        documentId: captain.documentId,
+        data: { active: false },
+      });
+      await login("Ravi", 401, "replacement.123");
+      await login("Ravi", 401);
+    },
+  );
+});

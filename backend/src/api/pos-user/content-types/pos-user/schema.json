@@ -1,0 +1,50 @@
+{
+  "kind": "collectionType",
+  "collectionName": "pos_users",
+  "info": {
+    "singularName": "pos-user",
+    "pluralName": "pos-users",
+    "displayName": "POS Users"
+  },
+  "options": { "draftAndPublish": false },
+  "attributes": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "unique": true,
+      "maxLength": 100
+    },
+    "passkey": {
+      "type": "password",
+      "private": true,
+      "minLength": 8,
+      "maxLength": 72
+    },
+    "persona": {
+      "type": "enumeration",
+      "enum": [
+        "Cashier",
+        "Captain",
+        "StoreAdmin",
+        "BusinessOwner",
+        "Kitchen",
+        "Kiosk"
+      ],
+      "required": true
+    },
+    "outlet": {
+      "type": "relation",
+      "relation": "manyToOne",
+      "target": "api::outlet.outlet",
+      "useJoinTable": false,
+      "required": true
+    },
+    "station": {
+      "type": "relation",
+      "relation": "manyToOne",
+      "target": "api::station.station",
+      "useJoinTable": false
+    },
+    "active": { "type": "boolean", "default": true, "required": true }
+  }
+}

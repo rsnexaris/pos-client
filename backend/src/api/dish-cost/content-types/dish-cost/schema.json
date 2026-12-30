@@ -1,0 +1,27 @@
+{
+  "kind": "collectionType",
+  "collectionName": "dish_costs",
+  "info": {
+    "singularName": "dish-cost",
+    "pluralName": "dish-costs",
+    "displayName": "Product Costs"
+  },
+  "options": {
+    "draftAndPublish": false
+  },
+  "attributes": {
+    "dish": {
+      "type": "relation",
+      "required": true,
+      "relation": "manyToOne",
+      "target": "api::dish.dish",
+      "useJoinTable": false
+    },
+    "unitCost": {
+      "type": "integer",
+      "required": true,
+      "min": 0,
+      "max": 10000000
+    }
+  }
+}

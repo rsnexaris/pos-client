@@ -1,0 +1,39 @@
+{
+  "kind": "collectionType",
+  "collectionName": "payments",
+  "info": {
+    "singularName": "payment",
+    "pluralName": "payments",
+    "displayName": "Payments"
+  },
+  "options": {
+    "draftAndPublish": false
+  },
+  "attributes": {
+    "ticket": {
+      "type": "relation",
+      "required": true,
+      "relation": "manyToOne",
+      "target": "api::ticket.ticket",
+      "useJoinTable": false,
+      "inversedBy": "payments"
+    },
+    "method": {
+      "type": "enumeration",
+      "required": true,
+      "enum": [
+        "Cash"
+      ]
+    },
+    "amount": {
+      "type": "integer",
+      "required": true,
+      "min": 1,
+      "max": 100000000
+    },
+    "paidAt": {
+      "type": "datetime",
+      "required": true
+    }
+  }
+}

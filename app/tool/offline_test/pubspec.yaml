@@ -1,0 +1,13 @@
+name: offline_test
+publish_to: none
+environment:
+  sdk: ^3.14.0
+dependencies:
+  http: ^1.6.0
+  crypto: ^3.0.8
+  sqflite_common: ^2.5.14
+  sqflite_common_ffi: ^2.4.5
+hooks:
+  user_defines:
+    sqlite3:
+      source: system

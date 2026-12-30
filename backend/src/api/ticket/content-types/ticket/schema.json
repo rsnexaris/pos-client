@@ -1,0 +1,71 @@
+{
+  "kind": "collectionType",
+  "collectionName": "sales_tickets",
+  "info": {
+    "singularName": "ticket",
+    "pluralName": "tickets",
+    "displayName": "Tickets"
+  },
+  "options": {
+    "draftAndPublish": false
+  },
+  "attributes": {
+    "outlet": {
+      "type": "relation",
+      "required": true,
+      "relation": "manyToOne",
+      "target": "api::outlet.outlet",
+      "useJoinTable": false
+    },
+    "source": {
+      "type": "enumeration",
+      "required": true,
+      "enum": [
+        "staff",
+        "kiosk"
+      ]
+    },
+    "requestKey": {
+      "type": "string",
+      "required": true,
+      "visible": false,
+      "private": true
+    },
+    "fingerprint": {
+      "type": "string",
+      "required": true,
+      "visible": false,
+      "private": true
+    },
+    "tableNumber": {
+      "type": "integer",
+      "min": 1,
+      "max": 999
+    },
+    "note": {
+      "type": "text"
+    },
+    "stage": {
+      "type": "enumeration",
+      "required": true,
+      "enum": [
+        "Queued",
+        "Preparing",
+        "Ready",
+        "Served"
+      ]
+    },
+    "lines": {
+      "type": "relation",
+      "relation": "oneToMany",
+      "target": "api::ticket-line.ticket-line",
+      "mappedBy": "ticket"
+    },
+    "payments": {
+      "type": "relation",
+      "relation": "oneToMany",
+      "target": "api::payment.payment",
+      "mappedBy": "ticket"
+    }
+  }
+}

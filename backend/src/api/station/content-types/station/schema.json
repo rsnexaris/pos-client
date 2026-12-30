@@ -1,0 +1,19 @@
+{
+  "kind": "collectionType",
+  "collectionName": "kitchen_stations",
+  "info": {
+    "singularName": "station",
+    "pluralName": "stations",
+    "displayName": "Kitchen Stations"
+  },
+  "options": {
+    "draftAndPublish": false
+  },
+  "attributes": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "unique": true
+    }
+  }
+}

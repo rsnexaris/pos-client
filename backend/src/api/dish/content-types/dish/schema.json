@@ -1,0 +1,49 @@
+{
+  "kind": "collectionType",
+  "collectionName": "menu_items",
+  "info": {
+    "singularName": "dish",
+    "pluralName": "dishes",
+    "displayName": "Dishes"
+  },
+  "options": {
+    "draftAndPublish": false
+  },
+  "attributes": {
+    "title": {
+      "type": "string",
+      "required": true
+    },
+    "outlet": {
+      "type": "relation",
+      "required": true,
+      "relation": "manyToOne",
+      "target": "api::outlet.outlet",
+      "useJoinTable": false
+    },
+    "category": {
+      "type": "relation",
+      "required": true,
+      "relation": "manyToOne",
+      "target": "api::category.category",
+      "useJoinTable": false
+    },
+    "station": {
+      "type": "relation",
+      "required": true,
+      "relation": "manyToOne",
+      "target": "api::station.station",
+      "useJoinTable": false
+    },
+    "price": {
+      "type": "integer",
+      "required": true,
+      "min": 1,
+      "max": 1000000
+    },
+    "available": {
+      "type": "boolean",
+      "required": true
+    }
+  }
+}

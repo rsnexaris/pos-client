@@ -1,0 +1,34 @@
+{
+  "kind": "collectionType",
+  "collectionName": "outlets",
+  "info": {
+    "singularName": "outlet",
+    "pluralName": "outlets",
+    "displayName": "Outlets"
+  },
+  "options": {
+    "draftAndPublish": false
+  },
+  "attributes": {
+    "name": {
+      "type": "string",
+      "required": true
+    },
+    "code": {
+      "type": "string",
+      "required": true,
+      "unique": true,
+      "regex": "^[a-z0-9][a-z0-9_-]{0,39}$"
+    },
+    "currency": {
+      "type": "string",
+      "required": true,
+      "default": "INR"
+    },
+    "timezone": {
+      "type": "string",
+      "required": true,
+      "default": "Asia/Kolkata"
+    }
+  }
+}

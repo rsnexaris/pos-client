@@ -1,0 +1,1477 @@
+import React, { useEffect, useState, useRef } from "react";
+import { createRoot } from "react-dom/client";
+import { metrics, csv } from "./metrics";
+const money = (n) =>
+  n == null
+    ? "—"
+    : (n < 0 ? "−" : "") +
+      "₹" +
+      (Math.abs(n) / 100).toLocaleString("en-IN", {
+        minimumFractionDigits: n % 100 ? 2 : 0,
+        maximumFractionDigits: 2,
+      });
+const paise = (s) => Math.round(Number(s) * 100);
+const time = (t) =>
+  new Date(t).toLocaleString("en-IN", {
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "Asia/Kolkata",
+  });
+const nonce = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+    n.toString(16).padStart(2, "0"),
+  ).join("");
+const tabs = [
+  "Overview",
+  "Billing",
+  "Products",
+  "Costs",
+  "Reports",
+  "Stations",
+];
+const icons = [
+  "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+  "M5 3h14v18l-3-2-4 2-4-2-3 2z M9 8h6 M9 12h6",
+  "M2 17h20 M4 15a8 8 0 0 1 16 0 M12 7V4 M10 4h4 M5 20h14",
+  "M3 7h18v13H3z M3 7V5l14-3v5 M21 11h-6v5h6",
+  "M4 20V4 M4 20h17 M9 16v-5 M14 16V5 M19 16V8",
+  "M4 8a9 9 0 1 1 0 8 M4 3v6h6",
+  "M10 4H4v16h6 M9 12h12 M16 7l5 5-5 5",
+];
+function Icon({ i }) {
+  return (
+    <svg
+      width="19"
+      height="19"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={icons[i]} />
+    </svg>
+  );
+}
+function Brand() {
+  return (
+    <div className="brand">
+      <div className="logo">
+        <Icon i={2} />
+      </div>
+      Restaurant Office
+    </div>
+  );
+}
+async function http(path, token, body) {
+  const response = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: {
+      ...(token ? { Authorization: "Bearer " + token } : {}),
+      ...(body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    cache: "no-store",
+    signal: AbortSignal.timeout?.(20000),
+  });
+  const json = await response.json().catch(() => null);
+  if (!response.ok || !json)
+    throw Object.assign(
+      new Error(
+        response.status === 403
+          ? "Super Admin access required."
+          : json?.error?.message ||
+              "Could not reach Restaurant Office. Check Strapi.",
+      ),
+      { status: response.status },
+    );
+  return json;
+}
+function Login({ enter, message }) {
+  const [error, setError] = useState(message),
+    [busy, setBusy] = useState(false);
+  async function login(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const credentials = Object.fromEntries(new FormData(e.currentTarget));
+      const deviceId = nonce().replace(
+        /^(.{8})(.{4}).(.{3}).(.{3})(.{12})$/,
+        "$1-$2-4$3-8$4-$5",
+      );
+      const { data } = await http("/admin/login", null, {
+        ...credentials,
+        deviceId,
+      });
+      const info = await http("/office-api/outlets", data.token).catch(
+        (err) => {
+          if (err.status === 404)
+            throw Error(
+              "Restart the Strapi backend to activate the office API.",
+            );
+          throw err;
+        },
+      );
+      if (!info?.outlets?.length) throw Error("No outlets configured.");
+      enter({
+        ...info,
+        deviceId,
+        token: data.token,
+        userId: data.user.id,
+        user: data.user.firstname || "Owner",
+      });
+    } catch (e) {
+      setError(e.status === 400 ? "Check your email and password." : e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <main className="login">
+      <form className="card" onSubmit={login}>
+        <Brand />
+        <h1>Sign in</h1>
+        <p>Use your Strapi Super Admin account.</p>
+        <label>
+          Email
+          <input name="email" autoComplete="username" required type="email" />
+        </label>
+        <label>
+          Password
+          <input
+            name="password"
+            autoComplete="current-password"
+            required
+            type="password"
+          />
+        </label>
+        {error && <p role="alert">{error}</p>}
+        <button disabled={busy}>
+          {busy ? "Signing in…" : "Open office →"}
+        </button>
+      </form>
+    </main>
+  );
+}
+function Stations({ data, save, busy }) {
+  const stations = [...new Set(data.products.map((p) => p.station))].sort();
+  const categories = [...new Set(data.products.map((p) => p.category))].sort();
+  const [secret, reveal] = useState(null);
+  const [category, choose] = useState(categories[0]);
+  const dishes = data.products.filter((p) => p.category === category);
+  function submit(action) {
+    return async (e) => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.currentTarget));
+      if (
+        action === "route" &&
+        !confirm(
+          "Move all " +
+            dishes.length +
+            " products in " +
+            category +
+            " to " +
+            body.station +
+            " for future orders?",
+        )
+      )
+        return;
+      const result = await save(
+        "/devices",
+        { action, ...body },
+        action === "route" ? "Station updated" : "Device assigned",
+      );
+      if (result?.key) reveal(result.key);
+    };
+  }
+  return (
+    <>
+      {secret && (
+        <section className="card">
+          <h2>Connect your device</h2>
+          <p>
+            Enter this device key in the Flutter app. Save it securely before
+            closing this page. It is shown only once.
+          </p>
+          <p>
+            <code style={{ overflowWrap: "anywhere", fontSize: 18 }}>
+              {secret}
+            </code>
+          </p>
+          <button onClick={() => reveal(null)}>Done</button>
+        </section>
+      )}
+      <div className="split">
+        <form className="card" onSubmit={submit("route")}>
+          <h2>Route a category</h2>
+          <p>
+            Change individual dishes in Products. Existing tickets keep their
+            original station.
+          </p>
+          <label>
+            Category
+            <select
+              name="category"
+              value={category}
+              onChange={(e) => choose(e.target.value)}
+            >
+              {categories.map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+          </label>
+          <small>
+            {dishes.length} dishes · Currently at{" "}
+            {[...new Set(dishes.map((p) => p.station))].join(", ")}
+          </small>
+          <label>
+            New or existing station
+            <input
+              name="station"
+              required
+              maxLength={60}
+              list="stations"
+              placeholder="Tea / Coffee"
+            />
+          </label>
+          <datalist id="stations">
+            {stations.map((s) => (
+              <option key={s}>{s}</option>
+            ))}
+          </datalist>
+          <button disabled={busy || !dishes.length}>Route category</button>
+        </form>
+        <form className="card" onSubmit={submit("assign")}>
+          <h2>Assign a device</h2>
+          <p>
+            Each device receives only the items for its station at {data.outlet}
+            .
+          </p>
+          <label>
+            Device name
+            <input
+              name="label"
+              required
+              maxLength={50}
+              placeholder="Dosa tablet"
+            />
+          </label>
+          <label>
+            Station
+            <select name="station" required>
+              {stations.map((s) => (
+                <option key={s}>{s}</option>
+              ))}
+            </select>
+          </label>
+          <button disabled={busy || !stations.length || !!secret}>
+            Create device key
+          </button>
+        </form>
+      </div>
+      <section className="card">
+        <h2>Station coverage</h2>
+        <p>
+          Devices at the same station share a queue. Revoke a key before
+          replacing a device.
+        </p>
+        {[...new Set([...stations, ...data.devices.map((d) => d.station)])].map(
+          (s) => {
+            const devices = data.devices.filter((d) => d.station === s);
+            return (
+              <div key={s}>
+                <hr />
+                <strong>{s}</strong> ·{" "}
+                {data.products.filter((p) => p.station === s).length} products
+                {!devices.length && <small>No device assigned</small>}
+                {devices.map((d) => (
+                  <header key={d.id}>
+                    <span>{d.label}</span>
+                    <button
+                      className="light"
+                      disabled={busy}
+                      onClick={() => {
+                        if (confirm("Disconnect " + d.label + "?")) {
+                          reveal(null);
+                          save(
+                            "/devices",
+                            { action: "revoke", id: d.id },
+                            "Device revoked",
+                          );
+                        }
+                      }}
+                    >
+                      Revoke
+                    </button>
+                  </header>
+                ))}
+              </div>
+            );
+          },
+        )}
+      </section>
+    </>
+  );
+}
+
+function App() {
+  const [session, setSession] = useState(null),
+    [message, setMessage] = useState("");
+  function exit(msg) {
+    setMessage(msg);
+    setSession(null);
+  }
+  return session ? (
+    <Office session={session} exit={exit} />
+  ) : (
+    <Login enter={setSession} message={message} />
+  );
+}
+function Download({ rows, file }) {
+  return (
+    <button
+      className="light"
+      disabled={rows.length < 2}
+      onClick={() => {
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(
+          new Blob(["\uFEFF", csv(rows)], { type: "text/csv;charset=utf-8" }),
+        );
+        link.download = file + ".csv";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+      }}
+    >
+      Export CSV ↓
+    </button>
+  );
+}
+function Table({ head, rows, empty = "No records in this period." }) {
+  return rows.length ? (
+    <div className="scroll">
+      <table>
+        <thead>
+          <tr>
+            {head.map((h) => (
+              <th key={h}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, i) => (
+            <tr key={i}>
+              {row.map((cell, j) => (
+                <td key={j}>{cell}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  ) : (
+    <p className="empty">{empty}</p>
+  );
+}
+function Card({ title, action, children }) {
+  return (
+    <section className="card">
+      <header>
+        <h2>{title}</h2>
+        {action}
+      </header>
+      {children}
+    </section>
+  );
+}
+function Stat({ title, value, caption }) {
+  return (
+    <article>
+      <small>{title}</small>
+      <strong>{value}</strong>
+      <small>{caption}</small>
+    </article>
+  );
+}
+function Status({ s }) {
+  return (
+    <span
+      className={
+        "pill " +
+        (s === "Paid" || s === "Available" || s === "Ready" ? "good" : "")
+      }
+    >
+      {s}
+    </span>
+  );
+}
+function Sales({ data, m, open, go }) {
+  const total = data.bills.length;
+  return (
+    <>
+      <div className="stats">
+        <Stat
+          title="Cash sales"
+          value={money(m.sales)}
+          caption={total + " paid bills"}
+        />
+        <Stat
+          title="Outstanding now"
+          value={money(m.outstanding)}
+          caption={data.orders.length + " open orders"}
+        />
+        <Stat
+          title="Operating expenses"
+          value={money(m.spend)}
+          caption="Excludes food costs"
+        />
+        <Stat
+          title="Estimated balance"
+          value={money(m.net)}
+          caption={
+            m.missing
+              ? m.missing + " units missing cost"
+              : "Sales less food and expenses"
+          }
+        />
+      </div>
+      <div className="split">
+        <Card
+          title="Open orders"
+          action={
+            <button className="text" onClick={() => go(1)}>
+              Billing →
+            </button>
+          }
+        >
+          <Table
+            head={["Ticket", "Order", "Stage", "Amount"]}
+            empty="No open orders. New tickets will appear here."
+            rows={data.orders.slice(0, 7).map((o) => [
+              <button className="text" onClick={() => open({ bill: o })}>
+                #{o.id}
+              </button>,
+              o.seat,
+              <Status s={o.stage} />,
+              money(o.total),
+            ])}
+          />
+        </Card>
+        <Card
+          title="Top dishes"
+          action={
+            <button className="text" onClick={() => go(4)}>
+              Reports →
+            </button>
+          }
+        >
+          {!m.items.length ? (
+            <p className="empty">Settle a bill to see product sales.</p>
+          ) : (
+            m.items.slice(0, 5).map((r, i) => (
+              <div className="bar" key={i}>
+                <div>
+                  <span>
+                    {r.title} · {r.qty}
+                  </span>
+                  <b>{money(r.sales)}</b>
+                </div>
+                <progress max={m.items[0].sales} value={r.sales} />
+              </div>
+            ))
+          )}
+        </Card>
+      </div>
+      <Card
+        title="Menu health"
+        action={
+          <button className="text" onClick={() => go(2)}>
+            Manage products →
+          </button>
+        }
+      >
+        <div className="health">
+          {[
+            ["Available", (d) => d.available],
+            ["Unavailable", (d) => !d.available],
+            ["Missing unit cost", (d) => d.cost == null],
+            ["Cost above price", (d) => d.cost > d.price],
+          ].map(([s, f]) => (
+            <div key={s}>
+              <b>{data.products.filter(f).length}</b> {s}
+            </div>
+          ))}
+        </div>
+      </Card>
+    </>
+  );
+}
+function Billing({ data, open, file }) {
+  const [q, set] = useState("");
+  const filter = (b) =>
+    ("#" + b.id + " " + b.seat + " " + b.lines.map((l) => l.title).join(" "))
+      .toLowerCase()
+      .includes(q.toLowerCase());
+  const paid = data.bills.filter(filter);
+  return (
+    <>
+      <input
+        className="search"
+        placeholder="Search ticket, table or dish"
+        value={q}
+        onChange={(e) => set(e.target.value)}
+      />
+      <Card title="Open now">
+        <Table
+          head={["Ticket", "Order", "Opened", "Stage", "Due", "Action"]}
+          empty="No matching open orders."
+          rows={data.orders
+            .filter(filter)
+            .map((b) => [
+              "#" + b.id,
+              b.seat,
+              time(b.createdAt),
+              <Status s={b.stage} />,
+              money(b.total),
+              <button onClick={() => open({ bill: b })}>
+                {b.stage === "Served" ? "Collect" : "Review"}
+              </button>,
+            ])}
+        />
+      </Card>
+      <Card
+        title="Paid bills"
+        action={
+          <Download
+            file={file + "-payments"}
+            rows={[
+              ["Ticket", "Paid (IST)", "Order", "Method", "Amount INR"],
+              ...paid.map((b) => [
+                b.id,
+                time(b.paidAt),
+                b.seat,
+                b.method,
+                b.total / 100,
+              ]),
+            ]}
+          />
+        }
+      >
+        <Table
+          head={["Ticket", "Order", "Paid", "Method", "Amount", "Receipt"]}
+          rows={paid.map((b) => [
+            "#" + b.id,
+            b.seat,
+            time(b.paidAt),
+            b.method,
+            money(b.total),
+            <button className="light" onClick={() => open({ bill: b })}>
+              View / print
+            </button>,
+          ])}
+        />
+      </Card>
+    </>
+  );
+}
+function Products({ data, open, file }) {
+  const [q, set] = useState(""),
+    [cat, select] = useState(""),
+    [status, filter] = useState("");
+  const list = data.products.filter(
+    (p) =>
+      (!cat || p.category === cat) &&
+      p.title.toLowerCase().includes(q.toLowerCase()) &&
+      (!status ||
+        (status === "missing"
+          ? p.cost == null
+          : status === "unavailable"
+            ? !p.available
+            : p.available)),
+  );
+  return (
+    <Card
+      title={list.length + " products"}
+      action={
+        <Download
+          file={file + "-products"}
+          rows={[
+            [
+              "Product",
+              "Category",
+              "Station",
+              "Price INR",
+              "Cost INR",
+              "Available",
+            ],
+            ...list.map((p) => [
+              p.title,
+              p.category,
+              p.station,
+              p.price / 100,
+              p.cost == null ? "" : p.cost / 100,
+              !!p.available,
+            ]),
+          ]}
+        />
+      }
+    >
+      <div className="row filters">
+        <input
+          placeholder="Search products"
+          value={q}
+          onChange={(e) => set(e.target.value)}
+        />
+        <select value={cat} onChange={(e) => select(e.target.value)}>
+          <option value="">All categories</option>
+          {data.categories.map((c) => (
+            <option key={c}>{c}</option>
+          ))}
+        </select>
+        <select value={status} onChange={(e) => filter(e.target.value)}>
+          <option value="">All products</option>
+          <option value="missing">Missing cost</option>
+          <option value="available">Available</option>
+          <option value="unavailable">Unavailable</option>
+        </select>
+      </div>
+      <Table
+        head={[
+          "Dish",
+          "Kitchen",
+          "Price",
+          "Unit cost",
+          "Margin",
+          "Status",
+          "Edit",
+        ]}
+        empty="No products match these filters."
+        rows={list.map((p) => [
+          <>
+            <b>{p.title}</b>
+            <small>{p.category}</small>
+          </>,
+          p.station,
+          money(p.price),
+          money(p.cost),
+          p.cost == null
+            ? "—"
+            : (((p.price - p.cost) * 100) / p.price).toFixed(1) + "%",
+          <Status s={p.available ? "Available" : "Unavailable"} />,
+          <button className="light" onClick={() => open({ product: p })}>
+            Edit
+          </button>,
+        ])}
+      />
+    </Card>
+  );
+}
+function Costs({ data, m, open, file }) {
+  const groups = new Map();
+  for (const e of data.expenses)
+    if (!e.voidReason)
+      groups.set(e.category, (groups.get(e.category) || 0) + e.amount);
+  return (
+    <>
+      <div className="stats">
+        <Stat
+          title="Operating expenses"
+          value={money(m.spend)}
+          caption="For the selected dates"
+        />
+        <Stat
+          title="Estimated food cost"
+          value={money(m.cost)}
+          caption={
+            m.missing ? m.missing + " units missing cost" : "At time of order"
+          }
+        />
+        <Stat
+          title="Food cost ratio"
+          value={
+            !m.sales || m.missing
+              ? "—"
+              : ((100 * m.cost) / m.sales).toFixed(1) + "%"
+          }
+          caption="Of paid sales"
+        />
+        <Stat
+          title="Estimated balance"
+          value={money(m.net)}
+          caption="After recorded costs"
+        />
+      </div>
+      <Card
+        title="Operating expenses"
+        action={
+          <Download
+            file={file + "-expenses"}
+            rows={[
+              ["Date", "Category", "Expense", "INR", "Void reason"],
+              ...data.expenses.map((e) => [
+                e.date,
+                e.category,
+                e.description,
+                e.amount / 100,
+                e.voidReason,
+              ]),
+            ]}
+          />
+        }
+      >
+        <p>
+          Enter food cost per portion in Products. Keep those costs out of
+          expenses to avoid double counting.
+        </p>
+        <div className="health">
+          {[...groups].map(([k, v]) => (
+            <div key={k}>
+              {k} <b>{money(v)}</b>
+            </div>
+          ))}
+        </div>
+        <Table
+          head={["Date", "Category", "Description", "Amount", "Action"]}
+          rows={data.expenses.map((e) => [
+            e.date,
+            e.category,
+            e.description,
+            money(e.amount),
+            e.voidReason ? (
+              "Voided · " + e.voidReason
+            ) : (
+              <button className="light" onClick={() => open({ void: e })}>
+                Void
+              </button>
+            ),
+          ])}
+        />
+      </Card>
+    </>
+  );
+}
+function Reports({ m, data, file }) {
+  const daily = [...m.byDay].sort(([a], [b]) => a.localeCompare(b));
+  return (
+    <>
+      <Card
+        title="Outlet comparison"
+        action={
+          <Download
+            file={"outlets-" + data.from + "-" + data.to}
+            rows={[
+              ["Outlet", "Paid bills", "Sales INR", "Operating expenses INR"],
+              ...data.comparison.map((c) => [
+                c.name,
+                c.bills,
+                c.sales / 100,
+                c.spend / 100,
+              ]),
+            ]}
+          />
+        }
+      >
+        <Table
+          head={[
+            "Outlet",
+            "Paid bills",
+            "Sales",
+            "Average bill",
+            "Operating expenses",
+          ]}
+          rows={data.comparison.map((c) => [
+            c.name,
+            c.bills,
+            money(c.sales),
+            money(c.bills ? Math.round(c.sales / c.bills) : null),
+            money(c.spend),
+          ])}
+        />
+      </Card>
+      <Card
+        title="Cash sales by day"
+        action={
+          <Download
+            file={file + "-daily"}
+            rows={[
+              ["Date IST", "Sales INR"],
+              ...daily.map(([d, v]) => [d, v / 100]),
+            ]}
+          />
+        }
+      >
+        {!daily.length && (
+          <p className="empty">No paid bills in this period.</p>
+        )}
+        {daily.map(([d, v]) => (
+          <div className="bar" key={d}>
+            <div>
+              {d}
+              <b>{money(v)}</b>
+            </div>
+            <progress max={Math.max(...daily.map((r) => r[1]))} value={v} />
+          </div>
+        ))}
+      </Card>
+      <Card
+        title="Product contribution"
+        action={
+          <Download
+            file={file + "-sales"}
+            rows={[
+              [
+                "Product",
+                "Units",
+                "Sales INR",
+                "Food cost INR",
+                "Contribution INR",
+              ],
+              ...m.items.map((r) => [
+                r.title,
+                r.qty,
+                r.sales / 100,
+                r.cost == null ? "" : r.cost / 100,
+                r.cost == null ? "" : (r.sales - r.cost) / 100,
+              ]),
+            ]}
+          />
+        }
+      >
+        <p>
+          Average bill{" "}
+          {money(
+            data.bills.length ? Math.round(m.sales / data.bills.length) : null,
+          )}{" "}
+          ·{" "}
+          {m.missing
+            ? "A dash means a unit cost was missing at sale."
+            : "Contribution excludes operating expenses."}
+        </p>
+        <Table
+          head={["Dish", "Units", "Sales", "Food cost", "Contribution"]}
+          rows={m.items.map((r) => [
+            r.title,
+            r.qty,
+            money(r.sales),
+            money(r.cost),
+            money(r.cost == null ? null : r.sales - r.cost),
+          ])}
+        />
+      </Card>
+    </>
+  );
+}
+function InputMoney({ label, name, value, max = 10000, optional = false }) {
+  return (
+    <label>
+      {label} (₹)
+      <input
+        name={name}
+        type="number"
+        min={optional ? 0 : 0.01}
+        max={max}
+        step="0.01"
+        required={!optional}
+        defaultValue={value == null ? "" : value / 100}
+      />
+    </label>
+  );
+}
+function Choice({ name, values, value, label }) {
+  return (
+    <label>
+      {label}
+      <input
+        name={name}
+        defaultValue={value}
+        list={name}
+        required
+        maxLength="60"
+        placeholder="Choose or type a new name"
+      />
+      <datalist id={name}>
+        {values.map((v) => (
+          <option key={v} value={v} />
+        ))}
+      </datalist>
+    </label>
+  );
+}
+function ProductForm({ p, data, save }) {
+  function submit(e) {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    save(
+      "/products",
+      {
+        ...f,
+        id: p.id,
+        version: p.version,
+        price: paise(f.price),
+        cost: f.cost === "" ? null : paise(f.cost),
+        available: !!f.available,
+      },
+      "Product saved",
+    );
+  }
+  return (
+    <form onSubmit={submit}>
+      <h2>{p.id ? "Edit product" : "Add product"}</h2>
+      <label>
+        Dish name
+        <input name="title" defaultValue={p.title} maxLength="90" required />
+      </label>
+      <Choice
+        name="category"
+        label="Menu category"
+        values={data.categories}
+        value={p.category}
+      />
+      <Choice
+        name="station"
+        label="Kitchen station"
+        values={data.stations}
+        value={p.station}
+      />
+      <div className="pair">
+        <InputMoney name="price" label="Selling price" value={p.price} />
+        <InputMoney
+          name="cost"
+          label="Cost per portion"
+          max={100000}
+          value={p.cost}
+          optional
+        />
+      </div>
+      <p>
+        Costs apply to new orders. Leave cost blank to keep the current value.
+      </p>
+      <label className="row">
+        <input
+          type="checkbox"
+          name="available"
+          defaultChecked={p.id ? !!p.available : true}
+        />{" "}
+        Available for ordering
+      </label>
+      <button>Save product</button>
+    </form>
+  );
+}
+function ExpenseForm({ data, save }) {
+  const [key] = useState(nonce);
+  function submit(e) {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    save(
+      "/expenses",
+      { ...f, key, amount: paise(f.amount) },
+      "Expense recorded",
+    );
+  }
+  return (
+    <form onSubmit={submit}>
+      <h2>Record expense</h2>
+      <Choice
+        label="Category"
+        name="category"
+        values={[
+          ...new Set([
+            ...data.expenseCategories,
+            "Rent",
+            "Utilities",
+            "Payroll",
+            "Maintenance",
+            "Packaging",
+            "Transport",
+          ]),
+        ]}
+      />
+      <label>
+        Description
+        <input
+          name="description"
+          required
+          maxLength="180"
+          placeholder="e.g. Electricity bill"
+        />
+      </label>
+      <InputMoney label="Amount" name="amount" max={10000000} />
+      <label>
+        Spent on
+        <input
+          name="date"
+          type="date"
+          required
+          max={data.today}
+          defaultValue={data.to > data.today ? data.today : data.to}
+        />
+      </label>
+      <button>Record expense</button>
+    </form>
+  );
+}
+function NewOrder({ data, save }) {
+  const [q, set] = useState(""),
+    [cart, change] = useState({}),
+    [key] = useState(nonce);
+  const lines = Object.values(cart);
+  const total = lines.reduce((s, l) => s + l.price * l.qty, 0);
+  function add(p, n) {
+    const updated = { ...cart };
+    const qty = (cart[p.id]?.qty || 0) + n;
+    if (qty > 99 || (!cart[p.id] && lines.length >= 50)) return;
+    if (qty) updated[p.id] = { ...p, qty };
+    else delete updated[p.id];
+    change(updated);
+  }
+  function submit(e) {
+    e.preventDefault();
+    const { table, note } = Object.fromEntries(new FormData(e.target));
+    save(
+      "/tickets",
+      {
+        key,
+        seat: table ? "Table " + Number(table) : "Takeaway",
+        note,
+        items: lines.map(({ id, price, qty }) => ({ id, price, qty })),
+      },
+      "Order sent to kitchen",
+    );
+  }
+  return (
+    <form onSubmit={submit}>
+      <h2>New order</h2>
+      <input
+        placeholder="Find an available dish"
+        value={q}
+        onChange={(e) => set(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.preventDefault();
+        }}
+      />
+      <div className="picker">
+        {data.products
+          .filter(
+            (p) =>
+              p.available && p.title.toLowerCase().includes(q.toLowerCase()),
+          )
+          .map((p) => (
+            <button
+              type="button"
+              className="text"
+              key={p.id}
+              onClick={() => add(p, 1)}
+            >
+              {p.title}
+              <span>{money(p.price)} ＋</span>
+            </button>
+          ))}
+      </div>
+      {lines.map((l) => (
+        <div className="line" key={l.id}>
+          <span>{l.title}</span>
+          <button className="light" type="button" onClick={() => add(l, -1)}>
+            −
+          </button>
+          {l.qty}
+          <button className="light" type="button" onClick={() => add(l, 1)}>
+            +
+          </button>
+          <b>{money(l.price * l.qty)}</b>
+        </div>
+      ))}
+      <label>
+        Table number · leave empty for takeaway
+        <input name="table" type="number" min="1" max="999" />
+      </label>
+      <label>
+        Kitchen instructions
+        <input name="note" maxLength="180" />
+      </label>
+      <button disabled={!total}>Send to kitchen · {money(total)}</button>
+    </form>
+  );
+}
+function Bill({ b, data, save }) {
+  const [confirm, set] = useState(false);
+  const paid = !!b.payment;
+  const next = {
+    Queued: "Start preparing",
+    Preparing: "Mark ready",
+    Ready: "Mark served",
+    Served: "Collect cash",
+  };
+  return (
+    <section className="receipt">
+      <small>
+        {paid ? "CASH RECEIPT" : "OPEN ORDER"} · #{b.id}
+      </small>
+      <h2>{data.outlet}</h2>
+      <p>
+        {b.seat} · {time(b.paidAt || b.createdAt)} IST
+      </p>
+      {b.lines.map((l) => (
+        <div className="line" key={l.id}>
+          <span>
+            {l.title}
+            <small>
+              {l.qty} × {money(l.price)}
+            </small>
+          </span>
+          {money(l.qty * l.price)}
+        </div>
+      ))}
+      <div className="line">
+        <span>
+          <b>{paid ? "Paid in cash" : "Order total"}</b>
+        </span>
+        <strong>{money(b.total)}</strong>
+      </div>
+      {paid ? (
+        <p>Receipt #{b.payment} · No separate tax calculated</p>
+      ) : (
+        <p>
+          {b.stage} {b.note ? " · " + b.note : ""}
+        </p>
+      )}
+      <div className="row noPrint">
+        <button className="light" onClick={() => window.print()}>
+          Print
+        </button>
+        {!paid && (
+          <button
+            onClick={() => {
+              if (b.stage === "Served" && !confirm) return set(true);
+              save(
+                "/tickets/" + b.id,
+                { stage: b.stage, cash: b.total },
+                confirm ? "Cash recorded" : "Order updated",
+              );
+            }}
+          >
+            {confirm
+              ? "Confirm cash received · " + money(b.total)
+              : next[b.stage]}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+function Modal({ panel, data, save, close, busy, error }) {
+  const ref = useRef();
+  useEffect(() => {
+    const d = ref.current;
+    d.showModal();
+    return () => d.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) close();
+      }}
+    >
+      <header className="noPrint">
+        <b>{data.outlet}</b>
+        <button
+          className="light"
+          disabled={busy}
+          onClick={close}
+          aria-label="Close"
+        >
+          ×
+        </button>
+      </header>
+      <fieldset disabled={busy}>
+        {panel.bill && <Bill b={panel.bill} data={data} save={save} />}
+        {panel.product && (
+          <ProductForm p={panel.product} data={data} save={save} />
+        )}
+        {panel.expense && <ExpenseForm data={data} save={save} />}
+        {panel.order && <NewOrder data={data} save={save} />}
+        {panel.void && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              save(
+                "/expenses/" + panel.void.id + "/void",
+                { reason: e.target.elements.reason.value },
+                "Expense voided",
+              );
+            }}
+          >
+            <h2>Void {money(panel.void.amount)} expense?</h2>
+            <p>{panel.void.description}</p>
+            <label>
+              Reason
+              <input name="reason" required maxLength="180" />
+            </label>
+            <button>Confirm void</button>
+          </form>
+        )}
+      </fieldset>
+      {error && <p role="alert">{error}</p>}
+    </dialog>
+  );
+}
+function Office({ session, exit }) {
+  const token = useRef(session.token),
+    serial = useRef(0);
+  const [code, select] = useState(session.outlets[0].code),
+    [page, go] = useState(0),
+    [dates, range] = useState({ from: session.today, to: session.today });
+  const [data, set] = useState(null),
+    [panel, open] = useState(null),
+    [busy, wait] = useState(false),
+    [error, fail] = useState(""),
+    [notice, say] = useState("");
+  const prefix = "/office-api/" + code;
+  async function api(path, body) {
+    try {
+      return await http(prefix + path, token.current, body);
+    } catch (e) {
+      if (e.status !== 401) throw e;
+      try {
+        const response = await http("/admin/access-token", null, {});
+        token.current = response.data.token;
+        if (
+          (await http("/admin/users/me", token.current)).data.id !==
+          session.userId
+        )
+          throw Error("Account changed");
+      } catch {
+        exit("Session expired. Please sign in again.");
+        throw e;
+      }
+      return http(prefix + path, token.current, body);
+    }
+  }
+  async function load() {
+    const version = ++serial.current;
+    wait(true);
+    fail("");
+    try {
+      const r = await api("/report?" + new URLSearchParams(dates));
+      if (version === serial.current) set(r);
+    } catch (e) {
+      if (version === serial.current) fail(e.message);
+    } finally {
+      if (version === serial.current) wait(false);
+    }
+  }
+  useEffect(() => {
+    set(null);
+    say("");
+    load();
+    return () => {
+      serial.current++;
+    };
+  }, [code, dates]);
+  useEffect(() => {
+    if (panel || busy || page > 1 || error) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) load();
+    }, 20000);
+    return () => clearInterval(timer);
+  }, [panel, busy, page, error, dates, code]);
+  async function save(path, body, msg) {
+    if (busy) return;
+    wait(true);
+    fail("");
+    try {
+      const r = await api(path, body);
+      open(null);
+      say(msg + (path === "/tickets" ? " · #" + r.id : ""));
+      if (path === "/tickets") go(1);
+      await load();
+      return r;
+    } catch (e) {
+      fail(e.message);
+      wait(false);
+    }
+  }
+  const View = [Sales, Billing, Products, Costs, Reports, Stations][page];
+  const action = [
+    ["New order", { order: true }],
+    ["New order", { order: true }],
+    ["Add product", { product: {} }],
+    ["Record expense", { expense: true }],
+  ][page];
+  const name = session.outlets.find((o) => o.code === code).name;
+  const show = (p) => {
+    fail("");
+    say("");
+    open(p);
+  };
+  return (
+    <div className="layout">
+      <aside>
+        <Brand />
+        <small>WORKSPACE</small>
+        <nav>
+          {tabs.map((t, i) => (
+            <button
+              className={i === page ? "current" : ""}
+              key={t}
+              onClick={() => {
+                go(i);
+                say("");
+              }}
+            >
+              <Icon i={i === 5 ? 2 : i} />
+              {t}
+            </button>
+          ))}
+        </nav>
+        <div className="bottom">
+          <b>{session.user}</b>
+          <small>Super Admin</small>
+          <button
+            onClick={async () => {
+              try {
+                await http("/admin/logout", token.current, {
+                  deviceId: session.deviceId,
+                });
+                exit("");
+              } catch {
+                exit(
+                  "The office is closed. Server sign-out could not be confirmed.",
+                );
+              }
+            }}
+          >
+            <Icon i={6} />
+            Sign out
+          </button>
+        </div>
+      </aside>
+      <main className="workspace">
+        <div className="top">
+          <select
+            aria-label="Outlet"
+            value={code}
+            disabled={busy}
+            onChange={(e) => select(e.target.value)}
+          >
+            {session.outlets.map((o) => (
+              <option key={o.code} value={o.code}>
+                {o.name}
+              </option>
+            ))}
+          </select>
+          <div className="row">
+            <button disabled={busy} onClick={load} className="light">
+              <Icon i={5} />
+              {busy ? "Updating…" : "Refresh"}
+            </button>
+            <a href="/admin/" target="_blank" rel="noreferrer">
+              Strapi ↗
+            </a>
+          </div>
+        </div>
+        <header className="heading">
+          <div>
+            <small>{name.toUpperCase()} / IST</small>
+            <h1>{tabs[page]}</h1>
+          </div>
+          {action && (
+            <button
+              disabled={!data || busy || data.code !== code}
+              onClick={() => show(action[1])}
+            >
+              ＋ {action[0]}
+            </button>
+          )}
+        </header>
+        {page !== 2 && page !== 5 && (
+          <form
+            className="dates"
+            key={code + dates.from + dates.to}
+            onSubmit={(e) => {
+              e.preventDefault();
+              range(Object.fromEntries(new FormData(e.target)));
+            }}
+          >
+            <input
+              type="date"
+              aria-label="From"
+              name="from"
+              required
+              defaultValue={dates.from}
+            />
+            <span>to</span>
+            <input
+              type="date"
+              aria-label="To"
+              name="to"
+              required
+              defaultValue={dates.to}
+            />
+            <button className="light">Apply</button>
+            <button
+              className="text"
+              type="button"
+              onClick={() => {
+                const day = new Date(Date.now() + 19800000)
+                  .toISOString()
+                  .slice(0, 10);
+                range({ from: day, to: day });
+              }}
+            >
+              Today
+            </button>
+          </form>
+        )}
+        {notice && <p role="status">{notice}</p>}
+        {error && !panel && <p role="alert">{error}</p>}
+        {data && data.code === code && (
+          <View
+            save={save}
+            busy={busy}
+            key={code}
+            data={data}
+            m={metrics(data)}
+            open={show}
+            go={go}
+            file={code + "-" + data.from + "-" + data.to}
+          />
+        )}
+        {panel && data && (
+          <Modal
+            panel={panel}
+            data={data}
+            save={save}
+            busy={busy}
+            error={error}
+            close={() => {
+              open(null);
+              fail("");
+            }}
+          />
+        )}
+      </main>
+    </div>
+  );
+}
+export {
+  Stations,
+  Login,
+  Sales,
+  Billing,
+  Products,
+  Costs,
+  Reports,
+  NewOrder,
+  ProductForm,
+  ExpenseForm,
+  Bill,
+};
+if (typeof document !== "undefined")
+  createRoot(document.getElementById("root")).render(<App />);

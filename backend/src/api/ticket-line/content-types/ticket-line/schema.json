@@ -1,0 +1,58 @@
+{
+  "kind": "collectionType",
+  "collectionName": "ticket_lines",
+  "info": {
+    "singularName": "ticket-line",
+    "pluralName": "ticket-lines",
+    "displayName": "Ticket Lines"
+  },
+  "options": {
+    "draftAndPublish": false
+  },
+  "attributes": {
+    "soldTitle": {
+      "type": "string",
+      "required": true
+    },
+    "ticket": {
+      "type": "relation",
+      "required": true,
+      "relation": "manyToOne",
+      "target": "api::ticket.ticket",
+      "useJoinTable": false,
+      "inversedBy": "lines"
+    },
+    "dish": {
+      "type": "relation",
+      "required": true,
+      "relation": "manyToOne",
+      "target": "api::dish.dish",
+      "useJoinTable": false
+    },
+    "station": {
+      "type": "relation",
+      "required": true,
+      "relation": "manyToOne",
+      "target": "api::station.station",
+      "useJoinTable": false
+    },
+    "position": {
+      "type": "integer",
+      "required": true,
+      "min": 1,
+      "max": 50
+    },
+    "quantity": {
+      "type": "integer",
+      "required": true,
+      "min": 1,
+      "max": 99
+    },
+    "unitPrice": {
+      "type": "integer",
+      "required": true,
+      "min": 1,
+      "max": 1000000
+    }
+  }
+}

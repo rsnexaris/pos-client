@@ -1,0 +1,54 @@
+{
+  "kind": "collectionType",
+  "collectionName": "expenses",
+  "info": {
+    "singularName": "expense",
+    "pluralName": "expenses",
+    "displayName": "Expenses"
+  },
+  "options": {
+    "draftAndPublish": false
+  },
+  "attributes": {
+    "description": {
+      "type": "string",
+      "required": true
+    },
+    "outlet": {
+      "type": "relation",
+      "required": true,
+      "relation": "manyToOne",
+      "target": "api::outlet.outlet",
+      "useJoinTable": false
+    },
+    "category": {
+      "type": "relation",
+      "required": true,
+      "relation": "manyToOne",
+      "target": "api::expense-category.expense-category",
+      "useJoinTable": false
+    },
+    "amount": {
+      "type": "integer",
+      "required": true,
+      "min": 1,
+      "max": 1000000000
+    },
+    "spentOn": {
+      "type": "date",
+      "required": true
+    },
+    "requestKey": {
+      "type": "string",
+      "required": true,
+      "visible": false,
+      "private": true
+    },
+    "voidReason": {
+      "type": "string"
+    },
+    "voidedAt": {
+      "type": "datetime"
+    }
+  }
+}

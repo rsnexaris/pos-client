@@ -1,0 +1,102 @@
+"use strict";
+const { createHash } = require("node:crypto");
+const stages = ["Queued", "Preparing", "Ready", "Served", "Paid"];
+const { menuQuery, board, submit, advance } = require("./orders");
+module.exports = {
+  pickup: require("./pickups").pickup,
+  read: async (ctx, outlet, staff) => {
+    ctx.body = await strapi.db.transaction(async ({ trx }) => {
+      const menu = await menuQuery(trx, outlet.id);
+      const summary = staff ? await board(trx, outlet.id) : {};
+      const user = ctx.state.pos;
+      if (user.persona === "Captain") {
+        delete summary.cash;
+        delete summary.count;
+        summary.alerts = await require("./pickups").alerts(trx, outlet);
+      }
+      if (["StoreAdmin", "BusinessOwner"].includes(user.persona)) {
+        const start =
+          Math.floor((Date.now() + 19800000) / 86400000) * 86400000 - 19800000;
+        const totals = trx("outlets as o")
+          .leftJoin("sales_tickets as t", "t.outlet_id", "o.id")
+          .leftJoin("payments as p", function () {
+            this.on("p.ticket_id", "t.id")
+              .andOnVal("p.paid_at", ">=", start)
+              .andOnVal("p.paid_at", "<", start + 86400000);
+          })
+          .select("o.name")
+          .count({ bills: "p.id" })
+          .sum({ sales: "p.amount" })
+          .groupBy("o.id")
+          .orderBy("o.name");
+        if (user.persona === "StoreAdmin") totals.where("o.id", outlet.id);
+        summary.daily = await totals;
+      }
+      return {
+        persona: user.persona,
+        userName: user.name,
+        ...(user.expires ? { userId: user.id } : {}),
+        ...(staff ? { syncVersion: 1, serverTime: Date.now() } : {}),
+        outlet: outlet.code,
+        outletName: outlet.name,
+        menu,
+        ...summary,
+      };
+    });
+  },
+  order: async (ctx, outlet, staff) => {
+    const { key, seat, items, note = "" } = ctx.request.body || {};
+    if (
+      typeof key !== "string" ||
+      !/^[a-f0-9]{32}$/.test(key) ||
+      typeof seat !== "string" ||
+      !(seat === "Takeaway" || (staff && /^Table [1-9]\d{0,2}$/.test(seat))) ||
+      typeof note !== "string" ||
+      note.length > 180 ||
+      !Array.isArray(items) ||
+      !items.length ||
+      items.length > 50
+    )
+      ctx.throw(400, "Check order details");
+    const fingerprint = createHash("sha256")
+      .update(JSON.stringify({ seat, note, items }))
+      .digest("hex");
+    const ids = new Set();
+    for (const item of items) {
+      if (
+        !Number.isSafeInteger(item?.id) ||
+        ids.has(item.id) ||
+        !Number.isInteger(item.qty) ||
+        item.qty < 1 ||
+        item.qty > 99
+      )
+        ctx.throw(400, "Invalid item or quantity");
+      ids.add(item.id);
+    }
+    ctx.body = await submit(
+      strapi,
+      ctx,
+      outlet.id,
+      staff ? "staff" : "kiosk",
+      fingerprint,
+    );
+  },
+  update: async (ctx, outlet, staff) => {
+    if (!staff) ctx.throw(403, "Staff only");
+    const { stage, cash } = ctx.request.body || {};
+    const index = stages.indexOf(stage);
+    if (index < 0 || index >= 4 || !/^\d+$/.test(ctx.params.id))
+      ctx.throw(400, "Invalid transition");
+    if (index === 3 && (!Number.isSafeInteger(cash) || cash <= 0))
+      ctx.throw(400, "Cash amount required");
+    ctx.body = await advance(
+      strapi,
+      ctx,
+      outlet.id,
+      Number(ctx.params.id),
+      stage,
+      stages[index + 1],
+      cash,
+    );
+  },
+};
