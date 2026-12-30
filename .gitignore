@@ -1,0 +1,8 @@
+.DS_Store
+*.zip
+.dart_tool/
+build/
+.idea/
+.vscode/*
+!.vscode/settings.json
+**/local.properties
