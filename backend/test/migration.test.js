@@ -51,6 +51,19 @@ test("legacy tickets, payments and menus survive normalization", async (t) => {
       require("../pos/users").digest("migration-test-token"),
     );
   }
+  const oldUser =
+    hasTable("pos_users") &&
+    !db
+      .pragma("table_info(pos_users)")
+      .some((c) => c.name === "default_counter");
+  if (oldUser) {
+    db.exec(
+      "INSERT INTO pos_users(document_id,name,persona,active,outlet_id,station_id) SELECT 'oldcountertest','Upgrade counter','Kitchen',1,outlet_id,station_id FROM menu_items LIMIT 1",
+    );
+    db.exec(
+      "INSERT INTO pos_credentials(digest,user_id) VALUES ('oldcountertest',last_insert_rowid())",
+    );
+  }
   db.close();
   Object.assign(process.env, {
     DATABASE_FILENAME: filename,
@@ -72,16 +85,27 @@ test("legacy tickets, payments and menus survive normalization", async (t) => {
       types.findContentType("api::outlet.outlet"),
     );
     assert.equal(cfg.metadatas.name.edit.editable, true);
-    if (oldDevices) {
+    if (oldDevices || oldUser) {
       const user = await sql("pos_credentials as c")
         .join("pos_users as u", "u.id", "c.user_id")
         .where(
           "c.digest",
-          require("../pos/users").digest("migration-test-token"),
+          oldUser
+            ? "oldcountertest"
+            : require("../pos/users").digest("migration-test-token"),
         )
         .first();
       assert.equal(user.persona, "Kitchen");
-      assert.ok(user.station_id);
+      const migrated = await app.db
+        .query("api::pos-user.pos-user")
+        .findOne({ where: { id: user.user_id }, populate: ["stations"] });
+      assert.equal(migrated.stations.length, 1);
+      assert.equal(migrated.defaultCounter, false);
+      const config = await types.findConfiguration(
+        types.findContentType("api::pos-user.pos-user"),
+      );
+      for (const field of ["stations", "defaultCounter"])
+        assert.ok(config.layouts.edit.flat().some((x) => x.name === field));
     }
     assert.deepEqual(await sql.raw("PRAGMA foreign_key_check"), []);
     assert.equal(

@@ -13,7 +13,14 @@ const views = {
     "amount",
     "voidedAt",
   ],
-  "pos-user": ["name", "persona", "outlet", "station", "active"],
+  "pos-user": [
+    "name",
+    "persona",
+    "outlet",
+    "stations",
+    "defaultCounter",
+    "active",
+  ],
   outlet: ["name", "code", "currency", "timezone"],
   dish: ["title", "outlet", "category", "station", "price", "available"],
   category: ["id", "name"],
@@ -45,7 +52,7 @@ const readActions = new Set(["findOne", "findFirst", "findMany", "count"]);
 async function configureViews(strapi) {
   const types = strapi.plugin("content-manager").service("content-types");
   const store = strapi.store({ type: "app", name: "pos" });
-  const key = "admin-views-v4";
+  const key = "admin-views-v5";
   if (await store.get({ key })) return;
   for (const [name, columns] of Object.entries(views)) {
     const model = types.findContentType(uid(name));
@@ -66,6 +73,14 @@ async function configureViews(strapi) {
     }
     if (name === "pos-user") {
       config.settings.mainField = "name";
+      const defaultEdit = config.metadatas.defaultCounter?.edit;
+      if (defaultEdit)
+        defaultEdit.description =
+          "One main kitchen counter per outlet. Receives every station without an active secondary counter.";
+      const stationsEdit = config.metadatas.stations?.edit;
+      if (stationsEdit)
+        stationsEdit.description =
+          "Select one or more stations for a secondary counter. The main counter needs no selection.";
       const edit = config.metadatas.passkey?.edit;
       if (edit) {
         edit.label = "Passkey";

@@ -6,7 +6,9 @@
     "pluralName": "pos-users",
     "displayName": "POS Users"
   },
-  "options": { "draftAndPublish": false },
+  "options": {
+    "draftAndPublish": false
+  },
   "attributes": {
     "name": {
       "type": "string",
@@ -43,8 +45,31 @@
       "type": "relation",
       "relation": "manyToOne",
       "target": "api::station.station",
-      "useJoinTable": false
+      "useJoinTable": false,
+      "private": true,
+      "pluginOptions": {
+        "content-manager": {
+          "visible": false
+        },
+        "content-type-builder": {
+          "visible": false
+        }
+      }
     },
-    "active": { "type": "boolean", "default": true, "required": true }
+    "active": {
+      "type": "boolean",
+      "default": true,
+      "required": true
+    },
+    "stations": {
+      "type": "relation",
+      "relation": "manyToMany",
+      "target": "api::station.station"
+    },
+    "defaultCounter": {
+      "type": "boolean",
+      "default": false,
+      "required": true
+    }
   }
 }

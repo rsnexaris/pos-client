@@ -89,6 +89,61 @@ void main() {
     },
   );
 
+  testWidgets('Main counter completes one station of a mixed ticket', (
+    tester,
+  ) async {
+    final orders = [
+      for (final station in ['Dosa', 'Bar'])
+        <String, dynamic>{
+          'id': 23,
+          'station': station,
+          'stationId': station == 'Dosa' ? 11 : 12,
+          'seat': 'Table 3',
+          'createdAt': DateTime.now().toIso8601String(),
+          'lines': [
+            {'qty': 1, 'title': station == 'Dosa' ? 'Benne Dosa' : 'Tea'},
+          ],
+        },
+    ];
+    await runWithClient(
+      () async {
+        await tester.pumpWidget(
+          Connect(false, (_) => throw StateError('Unexpected POS')),
+        );
+        await tester.enterText(
+          find.byType(EditableText).last,
+          'kds_1234567890abcdef12345678',
+        );
+        await tester.tap(find.text('Connect'));
+        await tester.pumpAndSettle();
+        expect(find.text('Main counter'), findsOneWidget);
+        expect(find.text('Dosa'), findsOneWidget);
+        expect(find.text('Bar'), findsOneWidget);
+        await tester.tap(find.text('Mark ready').first);
+        await tester.pumpAndSettle();
+        expect(find.text('Dosa'), findsNothing);
+        expect(find.text('1 × Tea'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      },
+      () => MockClient((req) async {
+        if (req.method == 'POST') {
+          expect(jsonDecode(req.body), {'id': 23, 'stationId': 11});
+          orders.removeAt(0);
+        }
+        return Response(
+          jsonEncode({
+            'station': 'Main counter',
+            'defaultCounter': true,
+            'outlet': 'Aisir Veg',
+            'device': 'Kitchen',
+            'orders': orders,
+          }),
+          200,
+        );
+      }),
+    );
+  });
+
   testWidgets('Station key opens only its queue and marks the ticket ready', (
     tester,
   ) async {

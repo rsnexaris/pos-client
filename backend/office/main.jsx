@@ -158,9 +158,122 @@ function Login({ enter, message }) {
     </main>
   );
 }
+function CounterForm({ device, stations, main, save, busy, onDone }) {
+  const [fallback, setFallback] = useState(device?.defaultCounter ?? false);
+  const [selected, select] = useState(
+    (device?.stations ?? []).filter((s) => stations.includes(s)),
+  );
+  async function submit(e) {
+    e.preventDefault();
+    const data = new FormData(e.currentTarget);
+    const input = {
+      action: device ? "edit" : "assign",
+      defaultCounter: fallback,
+      stations: selected,
+    };
+    if (device) input.id = device.id;
+    else input.label = data.get("label");
+    if (fallback && main && device?.id !== main.id) {
+      if (
+        !confirm(
+          "Replace " +
+            main.label +
+            " as main counter? It will receive only its selected stations, or stay idle if it has none.",
+        )
+      )
+        return;
+      input.replaceDefault = main.id;
+    }
+    if (
+      !fallback &&
+      device?.defaultCounter &&
+      !confirm(
+        "Remove the main counter? Unassigned stations will have no display.",
+      )
+    )
+      return;
+    const result = await save(
+      "/devices",
+      input,
+      device ? "Counter updated" : "Device assigned",
+    );
+    if (result) onDone(result.key);
+  }
+  return (
+    <form className="card counter" onSubmit={submit}>
+      <h2>{device ? "Edit " + device.label : "Assign a device"}</h2>
+      {!device && (
+        <label>
+          Device name
+          <input
+            name="label"
+            required
+            maxLength={50}
+            placeholder="Main kitchen"
+          />
+        </label>
+      )}
+      <label className="choice">
+        <input
+          type="checkbox"
+          checked={fallback}
+          onChange={(e) => setFallback(e.target.checked)}
+        />
+        Main counter (default)
+      </label>
+      <p>
+        {fallback
+          ? "Receives every station without a secondary counter. With no other assignments, all orders arrive here."
+          : "Choose one or more stations for this counter."}
+      </p>
+      <fieldset>
+        <legend>
+          {fallback
+            ? "Stations if moved to secondary (optional)"
+            : "Assigned stations"}
+        </legend>
+        {stations.map((s) => (
+          <label key={s} className="choice">
+            <input
+              type="checkbox"
+              checked={selected.includes(s)}
+              onChange={(e) =>
+                select(
+                  e.target.checked
+                    ? [...selected, s]
+                    : selected.filter((x) => x !== s),
+                )
+              }
+            />
+            {s}
+          </label>
+        ))}
+        {!stations.length && <small>No products have been routed yet.</small>}
+      </fieldset>
+      <button disabled={busy || (!fallback && !selected.length)}>
+        {device ? "Save assignments" : "Create device key"}
+      </button>
+      {device && (
+        <button
+          type="button"
+          className="light"
+          disabled={busy}
+          onClick={() => onDone()}
+        >
+          Cancel
+        </button>
+      )}
+    </form>
+  );
+}
+
 function Stations({ data, save, busy }) {
   const stations = [...new Set(data.products.map((p) => p.station))].sort();
   const categories = [...new Set(data.products.map((p) => p.category))].sort();
+  const main = data.devices.find((d) => d.defaultCounter);
+  const [editing, edit] = useState(null);
+  const current = data.devices.find((d) => d.id === editing);
+  const [revision, reset] = useState(0);
   const [secret, reveal] = useState(null);
   const [category, choose] = useState(categories[0]);
   const dishes = data.products.filter((p) => p.category === category);
@@ -181,12 +294,7 @@ function Stations({ data, save, busy }) {
         )
       )
         return;
-      const result = await save(
-        "/devices",
-        { action, ...body },
-        action === "route" ? "Station updated" : "Device assigned",
-      );
-      if (result?.key) reveal(result.key);
+      await save("/devices", { action, ...body }, "Station updated");
     };
   }
   return (
@@ -246,74 +354,109 @@ function Stations({ data, save, busy }) {
           </datalist>
           <button disabled={busy || !dishes.length}>Route category</button>
         </form>
-        <form className="card" onSubmit={submit("assign")}>
-          <h2>Assign a device</h2>
-          <p>
-            Each device receives only the items for its station at {data.outlet}
-            .
-          </p>
-          <label>
-            Device name
-            <input
-              name="label"
-              required
-              maxLength={50}
-              placeholder="Dosa tablet"
-            />
-          </label>
-          <label>
-            Station
-            <select name="station" required>
-              {stations.map((s) => (
-                <option key={s}>{s}</option>
-              ))}
-            </select>
-          </label>
-          <button disabled={busy || !stations.length || !!secret}>
-            Create device key
-          </button>
-        </form>
+        <CounterForm
+          key={(current?.id ?? "new") + "-" + revision}
+          device={current}
+          main={main}
+          stations={stations}
+          busy={busy || !!secret}
+          save={save}
+          onDone={(key) => {
+            if (key) reveal(key);
+            edit(null);
+            reset((n) => n + 1);
+          }}
+        />
       </div>
+      <section className="card">
+        <h2>Kitchen counters · {data.outlet}</h2>
+        <p>
+          {main
+            ? "Main counter: " + main.label
+            : "No main counter selected. Unassigned stations have no kitchen display."}
+        </p>
+        {data.devices.map((d) => (
+          <div key={d.id}>
+            <hr />
+            <header>
+              <div>
+                <strong>{d.label}</strong>
+                <small>
+                  {d.defaultCounter
+                    ? "Main · All uncovered stations"
+                    : d.stations.join(" · ") || "Idle · Assign stations"}
+                </small>
+              </div>
+              <div>
+                <button
+                  type="button"
+                  disabled={busy || !!secret}
+                  className="light"
+                  onClick={() => {
+                    edit(d.id);
+                    document
+                      .querySelector(".counter")
+                      ?.scrollIntoView({ block: "start" });
+                  }}
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className="text"
+                  disabled={busy || !!secret}
+                  onClick={async () => {
+                    if (
+                      confirm(
+                        "Disconnect " +
+                          d.label +
+                          "?" +
+                          (d.defaultCounter
+                            ? " Unassigned stations will have no display."
+                            : ""),
+                      )
+                    ) {
+                      const result = await save(
+                        "/devices",
+                        { action: "revoke", id: d.id },
+                        "Device revoked",
+                      );
+                      if (result && editing === d.id) edit(null);
+                    }
+                  }}
+                >
+                  Revoke
+                </button>
+              </div>
+            </header>
+          </div>
+        ))}
+      </section>
       <section className="card">
         <h2>Station coverage</h2>
         <p>
-          Devices at the same station share a queue. Revoke a key before
-          replacing a device.
+          Secondary counters assigned to the same station share its queue.
+          Coverage reflects active accounts, even when a screen is offline.
         </p>
-        {[...new Set([...stations, ...data.devices.map((d) => d.station)])].map(
-          (s) => {
-            const devices = data.devices.filter((d) => d.station === s);
-            return (
-              <div key={s}>
-                <hr />
-                <strong>{s}</strong> ·{" "}
-                {data.products.filter((p) => p.station === s).length} products
-                {!devices.length && <small>No device assigned</small>}
-                {devices.map((d) => (
-                  <header key={d.id}>
-                    <span>{d.label}</span>
-                    <button
-                      className="light"
-                      disabled={busy}
-                      onClick={() => {
-                        if (confirm("Disconnect " + d.label + "?")) {
-                          reveal(null);
-                          save(
-                            "/devices",
-                            { action: "revoke", id: d.id },
-                            "Device revoked",
-                          );
-                        }
-                      }}
-                    >
-                      Revoke
-                    </button>
-                  </header>
-                ))}
-              </div>
-            );
-          },
-        )}
+        {stations.map((s) => {
+          const assigned = data.devices.filter(
+            (d) => !d.defaultCounter && d.stations.includes(s),
+          );
+          return (
+            <div key={s}>
+              <hr />
+              <strong>{s}</strong> ·{" "}
+              {data.products.filter((p) => p.station === s).length} products
+              <small>
+                {assigned.length
+                  ? assigned.map((d) => d.label).join(", ")
+                  : main
+                    ? main.label + " (default)"
+                    : "No device assigned"}
+              </small>
+            </div>
+          );
+        })}
       </section>
     </>
   );

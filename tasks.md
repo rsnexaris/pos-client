@@ -62,6 +62,10 @@ Update this file in the same change as each implementation. Check a task after v
 - [ ] Test managed device policies and additional local encryption before production use.
 
 ## Station devices and kitchen routing
+- [x] Link multiple stations to one Kitchen account and preserve existing station links and keys on upgrade.
+- [x] Configure a single active main counter for each outlet and route uncovered items there, including pending work after reassignment or deactivation.
+- [x] Edit station selections, transfer the default and review coverage in Restaurant Office. Test duplicate defaults and access across outlets.
+- [x] Render separate cards for each station on a mixed ticket. Verify independent readiness in Flutter and the Strapi API.
 - [x] Assign categories and individual products to stations per outlet. Preserve sold-line routing.
 - [x] Issue and revoke station keys in Restaurant Office. Show stations without assigned devices.
 - [x] Route only matching ticket items to Flutter kitchen displays and share completion status across each station.

@@ -33,12 +33,12 @@ class _StationScreenState extends State<StationScreen> {
     super.dispose();
   }
 
-  Future<void> refresh([int? id]) async {
+  Future<void> refresh([int? id, int? stationId]) async {
     if (busy) return;
     setState(() => busy = true);
     try {
       final result = await widget.api.call(
-        id == null ? null : {'id': id},
+        id == null ? null : {'id': id, 'stationId': ?stationId},
         '/station',
       );
       if (!mounted) return;
@@ -51,6 +51,12 @@ class _StationScreenState extends State<StationScreen> {
         widget.disconnect(
           'Station access removed. Ask the manager for a new key.',
         );
+        return;
+      }
+      if (id != null && e is Rejected && (e.status == 404 || e.status == 409)) {
+        // A manager may have rerouted the line while this screen was open.
+        busy = false;
+        await refresh();
         return;
       }
       stale = true;
@@ -120,7 +126,9 @@ class _StationScreenState extends State<StationScreen> {
                             .difference(DateTime.parse(ticket['createdAt']))
                             .inMinutes;
                         return Card(
-                          key: ValueKey(ticket['id']),
+                          key: ValueKey(
+                            "${ticket['id']}-${ticket['stationId']}",
+                          ),
                           child: Padding(
                             padding: const EdgeInsets.all(18),
                             child: Column(
@@ -133,6 +141,15 @@ class _StationScreenState extends State<StationScreen> {
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
+                                if (ticket['station'] != null)
+                                  Text(
+                                    ticket['station'],
+                                    style: const TextStyle(
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xff12604f),
+                                    ),
+                                  ),
                                 const Divider(),
                                 for (final line in ticket['lines'])
                                   Text(
@@ -151,7 +168,10 @@ class _StationScreenState extends State<StationScreen> {
                                 FilledButton(
                                   onPressed: busy || stale
                                       ? null
-                                      : () => refresh(ticket['id']),
+                                      : () => refresh(
+                                          ticket['id'],
+                                          ticket['stationId'],
+                                        ),
                                   child: const Padding(
                                     padding: EdgeInsets.all(12),
                                     child: Text('Mark ready'),

@@ -142,7 +142,8 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
         "passkey",
         "persona",
         "outlet",
-        "station",
+        "stations",
+        "defaultCounter",
         "active",
       ])
         assert.ok(
@@ -511,6 +512,95 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
         },
       );
       await t.test(
+        "default counter, partial routing, live handover and scoped readiness",
+        async () => {
+          const configure = (body, status = 200) =>
+            owner("/devices", body, status, "aisirveg");
+          const report = async () =>
+            (await owner("/report", null, 200, "aisirveg")).devices;
+          const display = (key, body = null, status = 200) =>
+            call(status, body, "/station", key);
+          const { key: main } = await configure({
+            action: "assign",
+            label: "Main",
+            defaultCounter: true,
+          });
+          const mainId = (await report()).find((d) => d.defaultCounter).id;
+          await configure(
+            { action: "assign", label: "Duplicate", defaultCounter: true },
+            409,
+          );
+          const { id } = await call(
+            200,
+            {
+              key: randomBytes(16).toString("hex"),
+              seat: "Table 85",
+              items: [
+                line(veg.menu, "Benne Dosa", 1),
+                line(veg.menu, "Filter Coffee", 2),
+                line(veg.menu, "Idli Vada", 3),
+              ],
+            },
+            "",
+            "veg",
+          );
+          const queue = async (key) =>
+            (await display(key)).orders.filter((t) => t.id === id);
+          const names = async (key) =>
+            (await queue(key)).map((o) => o.station).sort();
+          assert.deepEqual(await names(main), ["Bar", "Breakfast", "Dosa"]);
+          await display(main, { id }, 409);
+          await display(main, { id: saved.id }, 404);
+          const { key: side } = await configure({
+            action: "assign",
+            label: "Side",
+            stations: ["Dosa", "Bar"],
+          });
+          const sideId = (await report()).find((d) =>
+            d.label.endsWith("/ Side"),
+          ).id;
+          assert.deepEqual(await names(side), ["Bar", "Dosa"]);
+          assert.deepEqual(await names(main), ["Breakfast"]);
+          const [dosa, coffee] = await queue(side);
+          assert.equal(dosa.station, "Dosa");
+          await display(main, { id, stationId: dosa.stationId }, 404);
+          await display(side, { id, stationId: dosa.stationId });
+          await display(side, { id, stationId: dosa.stationId });
+          assert.deepEqual(await names(side), ["Bar"]);
+          await configure({ action: "edit", id: sideId, stations: ["Dosa"] });
+          await display(side, { id, stationId: coffee.stationId }, 404);
+          assert.deepEqual(await names(main), ["Bar", "Breakfast"]);
+          await display(main, { id, stationId: coffee.stationId });
+          assert.deepEqual(await names(main), ["Breakfast"]);
+          await configure({
+            action: "edit",
+            id: sideId,
+            defaultCounter: true,
+            replaceDefault: mainId,
+          });
+          assert.deepEqual(await names(main), []);
+          assert.deepEqual(await names(side), ["Breakfast"]);
+          await configure({
+            action: "edit",
+            id: mainId,
+            stations: ["Breakfast"],
+          });
+          assert.deepEqual(await names(main), ["Breakfast"]);
+          await configure({ action: "revoke", id: mainId });
+          assert.deepEqual(await names(side), ["Breakfast"]);
+          await display(side, {
+            id,
+            stationId: (await queue(side))[0].stationId,
+          });
+          assert.equal(
+            (await call(200, null, "", "veg")).orders.find((t) => t.id === id)
+              .stage,
+            "Ready",
+          );
+          await configure({ action: "revoke", id: sideId });
+        },
+      );
+      await t.test(
         "create outlet and named POS login through Content Manager",
         async () => {
           const root = "/content-manager/collection-types/api::";
@@ -693,6 +783,19 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
         /passkey/,
       );
       await assert.rejects(create("No station", "Kitchen"), /station/);
+      const bar=await app.documents("api::station.station").findFirst({filters:{name:"Bar"}});
+      const main=await create("North Main","Kitchen",shop,{defaultCounter:true});
+      await assert.rejects(create("North Duplicate","Kitchen",shop,{defaultCounter:true}),/default counter/);
+      const dual=await create("Dosa + Bar","Kitchen",vegOutlet,{stations:{connect:[kitchen,bar].map(({documentId})=>({documentId}))}});
+      const dualKey=await login("Dosa + Bar");
+      const screen=()=>call(200,null,"/station",dualKey);
+      assert.deepEqual((await screen()).stations.sort(),["Bar","Dosa"]);
+      await accounts.update({documentId:dual.documentId,data:{stations:{disconnect:[{documentId:bar.documentId}]}}});
+      assert.deepEqual((await screen()).stations,["Dosa"]);
+      await accounts.update({documentId:dual.documentId,data:{active:false}});
+      await call(401,null,"/station",dualKey);
+      const northKey=await login(main.name);
+      assert.deepEqual((await call(200,null,"/station",northKey)).orders,[]);
       const captain = await create("Ravi", "Captain");
       await create("Second Captain", "Captain");
       await create("Elsewhere", "Captain", shop);

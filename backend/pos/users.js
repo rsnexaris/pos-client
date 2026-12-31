@@ -14,7 +14,7 @@ async function validate(app, { action, params }) {
     action === "update"
       ? await userTable(app).findOne({
           where: { documentId: params.documentId },
-          populate: ["station"],
+          populate: ["stations", "outlet"],
         })
       : null;
   if (data.name !== undefined) data.name = data.name.trim();
@@ -33,18 +33,82 @@ async function validate(app, { action, params }) {
       );
   }
   const kitchen = (data.persona ?? old?.persona) === "Kitchen";
-  if (!kitchen) delete data.station;
+  // Accept the original single-station payload from older admin clients.
+  const links = data.stations ?? data.station;
+  delete data.station;
   await resolveDishLinks(app, data);
-  if (kitchen && !data.station && !old?.station)
-    throw new errors.ValidationError("Select a kitchen station.");
-  if (!kitchen && old?.station) data.station = null;
+  if (!kitchen) {
+    data.defaultCounter = false;
+    data.stations = { set: [] };
+    return;
+  }
+  const outletId = data.outlet ?? old?.outlet?.id;
+  if (!outletId) throw new errors.ValidationError("Select an outlet.");
+  const isDefault = data.defaultCounter ?? old?.defaultCounter ?? false;
+  if (isDefault && (data.active ?? old?.active ?? true)) {
+    const other = await app.db
+      .connection("pos_users")
+      .where({
+        outlet_id: outletId,
+        persona: "Kitchen",
+        active: true,
+        default_counter: true,
+      })
+      .whereNot("id", old?.id ?? -1)
+      .first();
+    if (other)
+      throw new errors.ValidationError(
+        "This outlet already has a default counter. Transfer it in Restaurant Office.",
+      );
+  }
+  const selected = new Map(
+    (old?.stations ?? []).map((s) => [s.id, s.documentId]),
+  );
+  if (links !== undefined) {
+    const partial =
+      links && (links.connect !== undefined || links.disconnect !== undefined);
+    if (!partial || links.set !== undefined) selected.clear();
+    const array = (v) => (v == null ? [] : Array.isArray(v) ? v : [v]);
+    async function resolve(ref) {
+      const key = ref?.documentId ?? ref?.id ?? ref;
+      if (typeof key !== "string" && !Number.isSafeInteger(key))
+        throw new errors.ValidationError("Invalid station");
+      const station = await query(app, "station").findOne({
+        where: typeof key === "string" ? { documentId: key } : { id: key },
+      });
+      if (!station) throw new errors.ValidationError("Unknown station");
+      return station;
+    }
+    for (const ref of array(links?.disconnect))
+      selected.delete((await resolve(ref)).id);
+    for (const ref of array(links?.set ?? (partial ? links.connect : links))) {
+      const station = await resolve(ref);
+      selected.set(station.id, station.documentId);
+    }
+    data.stations = {
+      set: [...selected.values()].map((documentId) => ({ documentId })),
+    };
+  }
+  if (!isDefault && !selected.size && (data.active ?? old?.active ?? true))
+    throw new errors.ValidationError(
+      "Select a kitchen station or make this the default counter.",
+    );
 }
 async function credential(db, id, keyHash, expires = null) {
   await db("pos_credentials").insert({ user_id: id, digest: keyHash, expires });
 }
-async function device(app, db, name, persona, outlet, hash, station = null) {
+async function device(
+  app,
+  db,
+  name,
+  persona,
+  outlet,
+  hash,
+  stations = [],
+  defaultCounter = false,
+) {
   const account = await userTable(app).create({
-    data: { name, persona, outlet, station, active: true },
+    data: { name, persona, outlet, stations, defaultCounter, active: true },
   });
   await credential(db, account.id, hash);
   return account;
@@ -52,9 +116,25 @@ async function device(app, db, name, persona, outlet, hash, station = null) {
 async function install(app, db) {
   await db.raw(`CREATE TABLE IF NOT EXISTS pos_credentials(
  digest TEXT PRIMARY KEY NOT NULL,user_id INTEGER NOT NULL REFERENCES pos_users(id) ON DELETE CASCADE, expires INTEGER)`);
+  await db.raw("DROP TRIGGER IF EXISTS pos_invalidate_login");
+  await db("pos_users")
+    .whereNull("default_counter")
+    .update({ default_counter: false });
+  await db.raw(`CREATE UNIQUE INDEX IF NOT EXISTS pos_one_default_counter ON pos_users(outlet_id)
+    WHERE active=1 AND persona='Kitchen' AND default_counter=1`);
+  // Preserve device credentials while moving the old FK into Strapi's link table.
+  for (const row of await db("pos_users")
+    .whereNotNull("station_id")
+    .select("id", "station_id")) {
+    await userTable(app).update({
+      where: { id: row.id },
+      data: { stations: { connect: [row.station_id] } },
+    });
+    await db("pos_users").where({ id: row.id }).update({ station_id: null });
+  }
   await db.raw(`CREATE TRIGGER IF NOT EXISTS pos_invalidate_login AFTER UPDATE ON pos_users
  WHEN NEW.active IS NOT OLD.active OR NEW.persona IS NOT OLD.persona OR NEW.name IS NOT OLD.name
- OR NEW.passkey IS NOT OLD.passkey OR NEW.outlet_id IS NOT OLD.outlet_id OR NEW.station_id IS NOT OLD.station_id
+ OR NEW.passkey IS NOT OLD.passkey OR NEW.outlet_id IS NOT OLD.outlet_id
  BEGIN DELETE FROM pos_credentials WHERE user_id=OLD.id; END`);
   await db.raw(`CREATE TABLE IF NOT EXISTS pos_pickups(
  ticket_id INTEGER NOT NULL,station_id INTEGER NOT NULL,captain INTEGER NOT NULL,picked_at INTEGER NOT NULL,
@@ -91,7 +171,7 @@ async function install(app, db) {
         "Kitchen",
         row.outlet_id,
         row.digest,
-        row.station_id,
+        [row.station_id],
       );
     await db.schema.dropTable("station_devices");
   }
@@ -159,7 +239,7 @@ async function identity(ctx) {
     .first(
       "u.id",
       "u.persona",
-      "u.station_id",
+      "u.default_counter",
       "u.outlet_id",
       "u.name",
       "o.code",
