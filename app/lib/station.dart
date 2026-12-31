@@ -33,12 +33,14 @@ class _StationScreenState extends State<StationScreen> {
     super.dispose();
   }
 
-  Future<void> refresh([int? id, int? stationId]) async {
+  Future<void> refresh([int? id, int? stationId, int? version]) async {
     if (busy) return;
     setState(() => busy = true);
     try {
       final result = await widget.api.call(
-        id == null ? null : {'id': id, 'stationId': ?stationId},
+        id == null
+            ? null
+            : {'id': id, 'stationId': ?stationId, 'version': ?version},
         '/station',
       );
       if (!mounted) return;
@@ -171,6 +173,7 @@ class _StationScreenState extends State<StationScreen> {
                                       : () => refresh(
                                           ticket['id'],
                                           ticket['stationId'],
+                                          ticket['version'],
                                         ),
                                   child: const Padding(
                                     padding: EdgeInsets.all(12),

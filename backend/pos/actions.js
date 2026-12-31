@@ -3,18 +3,29 @@ const { createHash } = require("node:crypto");
 const stages = ["Queued", "Preparing", "Ready", "Served", "Paid"];
 const { menuQuery, board, submit, advance } = require("./orders");
 module.exports = {
+  move: require("./orders").move,
   pickup: require("./pickups").pickup,
   read: async (ctx, outlet, staff) => {
     ctx.body = await strapi.db.transaction(async ({ trx }) => {
-      const menu = await menuQuery(trx, outlet.id);
-      const summary = staff ? await board(trx, outlet.id) : {};
       const user = ctx.state.pos;
+      const reporting = ["StoreAdmin", "BusinessOwner"].includes(user.persona);
+      const menu = reporting ? [] : await menuQuery(trx, outlet.id);
+      const summary = reporting
+        ? { orders: [] }
+        : staff
+          ? await board(trx, outlet.id, user.persona === "Cashier")
+          : {};
+      if (staff && !reporting)
+        summary.tables = (
+          await require("./tables").read(trx, outlet.id)
+        ).tables;
       if (user.persona === "Captain") {
         delete summary.cash;
+        delete summary.receipts;
         delete summary.count;
         summary.alerts = await require("./pickups").alerts(trx, outlet);
       }
-      if (["StoreAdmin", "BusinessOwner"].includes(user.persona)) {
+      if (reporting) {
         const start =
           Math.floor((Date.now() + 19800000) / 86400000) * 86400000 - 19800000;
         const totals = trx("outlets as o")
@@ -36,7 +47,9 @@ module.exports = {
         persona: user.persona,
         userName: user.name,
         ...(user.expires ? { userId: user.id } : {}),
-        ...(staff ? { syncVersion: 1, serverTime: Date.now() } : {}),
+        ...(user.persona === "Cashier"
+          ? { syncVersion: 1, serverTime: Date.now() }
+          : {}),
         outlet: outlet.code,
         outletName: outlet.name,
         menu,
@@ -44,11 +57,16 @@ module.exports = {
       };
     });
   },
-  order: async (ctx, outlet, staff) => {
+  edit: async (ctx, outlet, staff) => {
+    if (!staff) ctx.throw(403, "Staff only");
+    return module.exports.order(ctx, outlet, staff, Number(ctx.params.id));
+  },
+  order: async (ctx, outlet, staff, editId = null) => {
     const { key, seat, items, note = "" } = ctx.request.body || {};
     if (
-      typeof key !== "string" ||
-      !/^[a-f0-9]{32}$/.test(key) ||
+      (editId == null
+        ? typeof key !== "string" || !/^[a-f0-9]{32}$/.test(key)
+        : !Number.isSafeInteger(editId) || editId < 1) ||
       typeof seat !== "string" ||
       !(seat === "Takeaway" || (staff && /^Table [1-9]\d{0,2}$/.test(seat))) ||
       typeof note !== "string" ||
@@ -79,16 +97,24 @@ module.exports = {
       outlet.id,
       staff ? "staff" : "kiosk",
       fingerprint,
+      editId,
     );
   },
   update: async (ctx, outlet, staff) => {
     if (!staff) ctx.throw(403, "Staff only");
-    const { stage, cash } = ctx.request.body || {};
+    const { stage, amount, cash, method = "Cash" } = ctx.request.body || {};
     const index = stages.indexOf(stage);
     if (index < 0 || index >= 4 || !/^\d+$/.test(ctx.params.id))
       ctx.throw(400, "Invalid transition");
-    if (index === 3 && (!Number.isSafeInteger(cash) || cash <= 0))
-      ctx.throw(400, "Cash amount required");
+    const paid = amount ?? cash;
+    if (
+      index === 3 &&
+      (!Number.isSafeInteger(paid) ||
+        paid <= 0 ||
+        !["Cash", "UPI", "Card"].includes(method) ||
+        (method !== "Cash" && cash !== undefined))
+    )
+      ctx.throw(400, "Check payment method and amount");
     ctx.body = await advance(
       strapi,
       ctx,
@@ -96,7 +122,8 @@ module.exports = {
       Number(ctx.params.id),
       stage,
       stages[index + 1],
-      cash,
+      paid,
+      method,
     );
   },
 };

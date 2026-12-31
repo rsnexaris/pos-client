@@ -2,6 +2,9 @@ import "package:material_ui/material_ui.dart";
 
 import 'dart:convert';
 
+import 'package:restaurant_pos/receipt.dart';
+import 'package:restaurant_pos/billing.dart';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart';
 import 'package:http/testing.dart';
@@ -10,13 +13,323 @@ import 'package:restaurant_pos/main.dart';
 import 'package:restaurant_pos/connect.dart';
 
 void main() {
+  for (final dedicated in [false, true]) {
+    testWidgets('Kiosk credentials open self-service (dedicated=$dedicated)', (
+      tester,
+    ) async {
+      var submitted = false;
+      await runWithClient(
+        () async {
+          await tester.pumpWidget(
+            Connect(dedicated, (api, kiosk) => Restaurant(api, kiosk: kiosk)),
+          );
+          await tester.enterText(find.byType(EditableText).at(1), 'Lobby');
+          await tester.enterText(find.byType(EditableText).last, 'demo-key');
+          await tester.tap(find.text('Connect'));
+          await tester.pumpAndSettle();
+          expect(find.text('Self service'), findsOneWidget);
+          expect(find.textContaining('Tickets ('), findsNothing);
+          expect(find.textContaining('Choose table'), findsNothing);
+          expect(find.byTooltip('Sign out'), findsNothing);
+          await tester.tap(find.text('Tea'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.textContaining('Review order'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.textContaining('Place order'));
+          await tester.pumpAndSettle();
+          expect(submitted, isTrue);
+          expect(find.text('Token #7'), findsOneWidget);
+          await tester.pumpWidget(const SizedBox());
+        },
+        () => MockClient((r) async {
+          if (r.url.path == '/api/pos/login') {
+            return Response('{"persona":"Kiosk","token":"pos_lobby"}', 200);
+          }
+          expect(r.headers['Authorization'], 'Bearer pos_lobby');
+          expect(r.url.path, '/api/pos');
+          if (r.method == 'POST') {
+            expect(jsonDecode(r.body)['seat'], 'Takeaway');
+            submitted = true;
+            return Response('{"id":7,"total":1500}', 200);
+          }
+          return Response(
+            '{"persona":"Kiosk","menu":[{"id":1,"title":"Tea","category":"Drinks","price":1500}]}',
+            200,
+          );
+        }),
+      );
+    });
+  }
+  testWidgets(
+    'Dedicated kiosk rejects cashier credentials and revokes the token',
+    (tester) async {
+      var revoked = false;
+      await runWithClient(
+        () async {
+          await tester.pumpWidget(
+            Connect(true, (_, _) => throw StateError('Unexpected POS')),
+          );
+          await tester.enterText(find.byType(EditableText).at(1), 'Counter');
+          await tester.enterText(find.byType(EditableText).last, 'demo-key');
+          await tester.tap(find.text('Connect'));
+          await tester.pumpAndSettle();
+          expect(revoked, isTrue);
+          expect(find.textContaining('requires a Kiosk user'), findsOneWidget);
+        },
+        () => MockClient((r) async {
+          if (r.url.path.endsWith('/login')) {
+            return Response('{"persona":"Cashier","token":"pos_test"}', 200);
+          }
+          expect(r.url.path, '/api/pos/logout');
+          revoked = true;
+          return Response('{}', 200);
+        }),
+      );
+    },
+  );
+
+  for (final role in ['StoreAdmin', 'BusinessOwner', 'Captain', 'Cashier']) {
+    testWidgets('$role sees only permitted ticket actions', (tester) async {
+      Json? edit;
+      final client = MockClient((r) async {
+        if (r.method == 'POST') {
+          expect(r.url.path, '/api/pos/7/edit');
+          edit = jsonDecode(r.body);
+          return Response('{}', 200);
+        }
+        return Response(
+          jsonEncode({
+            'persona': role,
+            'menu': [],
+            'daily': [
+              {'name': 'Main outlet', 'bills': 3, 'sales': 4000},
+            ],
+            'orders': [
+              {
+                'id': 7,
+                'documentId': 'doc7',
+                'version': 0,
+                'stage': 'Queued',
+                'editable': true,
+                'total': 1500,
+                'seat': 'Table 1',
+                'lines': [
+                  {
+                    'id': 2,
+                    'title': 'Coffee',
+                    'price': 1500,
+                    'qty': 1,
+                    'station': 'Drinks',
+                  },
+                ],
+              },
+            ],
+          }),
+          200,
+        );
+      });
+      await tester.pumpWidget(
+        Restaurant(PosApi('http://localhost', 'test', client)),
+      );
+      await tester.pumpAndSettle();
+      if (role == 'StoreAdmin' || role == 'BusinessOwner') {
+        expect(find.text('Daily sales'), findsOneWidget);
+        expect(find.text('3 paid'), findsOneWidget);
+        expect(find.text('Menu'), findsNothing);
+        expect(find.textContaining('Tickets ('), findsNothing);
+        expect(find.text('Move table'), findsNothing);
+        expect(find.text('Edit ticket'), findsNothing);
+      } else {
+        await tester.tap(find.text('Tickets (1)'));
+        await tester.pumpAndSettle();
+        expect(find.text('Move table'), findsOneWidget);
+        expect(
+          find.text('Print bill'),
+          role == 'Captain' ? findsNothing : findsOneWidget,
+        );
+        expect(
+          find.text('Start cooking'),
+          role == 'Captain' ? findsNothing : findsOneWidget,
+        );
+        await tester.tap(find.text('Edit ticket'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Add one'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save changes'));
+        await tester.pumpAndSettle();
+        expect(edit!['items'].single['qty'], 2);
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+  testWidgets('Choose an outlet table and move a ready order', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Json? moved;
+    final client = MockClient((req) async {
+      if (req.method == 'POST') {
+        expect(req.url.path, '/api/pos/9/table');
+        moved = jsonDecode(req.body);
+        return Response('{}', 200);
+      }
+      return Response(
+        jsonEncode({
+          'menu': [],
+          'tables': [
+            {'number': 4, 'area': 'Hall', 'seats': 4, 'row': 1, 'column': 1},
+            {'number': 7, 'area': 'Patio', 'seats': 2, 'row': 1, 'column': 1},
+          ],
+          'orders': [
+            {
+              'id': 9,
+              'version': 2,
+              'documentId': 'ticket',
+              'stage': 'Ready',
+              'lines': [],
+              'seat': moved?['seat'] ?? 'Table 4',
+              'total': 1000,
+            },
+          ],
+        }),
+        200,
+      );
+    });
+    await tester.pumpWidget(
+      Restaurant(PosApi('http://localhost', 'test', client)),
+    );
+    await tester.pumpAndSettle();
+    Future<void> tap(String label) async {
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Choose table · Takeaway');
+    expect(find.text('1 open'), findsOneWidget);
+    await tap('Patio');
+    await tap('Table 7');
+    await tap('Use Table 7');
+    expect(find.text('Table 7 · Patio · Change'), findsOneWidget);
+    await tap('Tickets (1)');
+    await tap('Move table');
+    await tap('Patio');
+    await tap('Table 7');
+    await tap('Move to Table 7');
+    expect(moved, {'seat': 'Table 7', 'version': 2, 'documentId': 'ticket'});
+    expect(find.textContaining('Table 7   ·   Ready'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets(
+    'Ticket editor preserves the version and recalculates quantities',
+    (tester) async {
+      Json? result;
+      final item = {
+        'id': 5,
+        'title': 'Tea',
+        'qty': 1,
+        'price': 1500,
+        'station': 'Beverages',
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                result = await showDialog<Json>(
+                  context: context,
+                  builder: (_) => TicketEditor(
+                    {
+                      'version': 2,
+                      'id': 27,
+                      'documentId': 'abc',
+                      'seat': 'Table 4',
+                      'note': '',
+                      'stage': 'Queued',
+                      'lines': [item],
+                    },
+                    [item],
+                  ),
+                );
+              },
+              child: const Text('Edit'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Edit'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Add one'));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit #27 · ₹30'), findsOneWidget);
+      await tester.tap(find.text('Save changes'));
+      await tester.pumpAndSettle();
+      expect(result!['version'], 2);
+      expect(result!['items'].single['qty'], 2);
+      expect(result!['seat'], 'Table 4');
+    },
+  );
+  testWidgets('Digital payments require confirmation', (tester) async {
+    String? paid;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              paid = await paymentMode(context, {'id': 1, 'total': 5700});
+            },
+            child: const Text('Pay'),
+          ),
+        ),
+      ),
+    );
+    for (final method in ['UPI', 'Card']) {
+      paid = null;
+      for (final label in ['Pay', method, 'Confirm $method']) {
+        expect(paid, isNull);
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
+      expect(paid, method);
+    }
+  });
+  testWidgets('Rendered receipt has valid PDF offsets and compressed image', (
+    tester,
+  ) async {
+    final gray = await tester.runAsync(
+      () => renderBill('Aisiri Veg', {
+        'id': 42,
+        'seat': 'Table 4',
+        'stage': 'Paid',
+        'method': 'UPI',
+        'total': 9900,
+        'lines': [
+          {'title': 'Dosa', 'price': 9900, 'qty': 1},
+        ],
+      }, money),
+    );
+    expect(gray!.contains(0), isTrue);
+    final pdf = latin1.decode(billPdf(gray));
+    expect(pdf, startsWith('%PDF-1.4'));
+    final xref = int.parse(pdf.split('startxref\n').last.split('\n').first);
+    final rows = pdf.substring(xref).split('\n');
+    expect(rows.first, 'xref');
+    for (int i = 1; i <= 5; i++) {
+      expect(
+        pdf.substring(int.parse(rows[i + 2].substring(0, 10))),
+        startsWith('$i 0 obj'),
+      );
+    }
+  });
+
   testWidgets(
     'Captain login, partial pickup alert, acknowledgement and logout',
     (tester) async {
       var ready = false, picked = false, loggedOut = false;
       await runWithClient(
         () async {
-          await tester.pumpWidget(Connect(false, (api) => Restaurant(api)));
+          await tester.pumpWidget(
+            Connect(false, (api, kiosk) => Restaurant(api, kiosk: kiosk)),
+          );
           await tester.enterText(find.byType(EditableText).at(1), 'Ravi');
           await tester.enterText(find.byType(EditableText).last, 'passkey123');
           await tester.tap(find.text('Connect'));
@@ -108,7 +421,7 @@ void main() {
     await runWithClient(
       () async {
         await tester.pumpWidget(
-          Connect(false, (_) => throw StateError('Unexpected POS')),
+          Connect(false, (_, _) => throw StateError('Unexpected POS')),
         );
         await tester.enterText(
           find.byType(EditableText).last,
@@ -151,7 +464,7 @@ void main() {
     await runWithClient(
       () async {
         await tester.pumpWidget(
-          Connect(false, (_) => throw StateError('Unexpected POS')),
+          Connect(false, (_, _) => throw StateError('Unexpected POS')),
         );
         await tester.enterText(
           find.byType(EditableText).last,
@@ -208,7 +521,7 @@ void main() {
       await runWithClient(
         () async {
           await tester.pumpWidget(
-            Connect(false, (api) => const SizedBox(key: Key('connected'))),
+            Connect(false, (api, _) => const SizedBox(key: Key('connected'))),
           );
           expect(find.text(host), findsOneWidget);
           final field = find.byType(EditableText).last;
@@ -245,6 +558,48 @@ void main() {
       );
     }, variant: TargetPlatformVariant.only(platform));
   }
+  testWidgets('Phone sends the table selected before ordering', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Json? submitted;
+    final client = MockClient((req) async {
+      if (req.method == 'POST') {
+        submitted = jsonDecode(req.body);
+        return Response('{"id":8,"total":1500}', 200);
+      }
+      return Response(
+        jsonEncode({
+          'menu': [
+            {'id': 1, 'title': 'Tea', 'category': 'Hot drinks', 'price': 1500},
+          ],
+          'tables': [
+            {'number': 12, 'seats': 4, 'area': 'Hall', 'row': 1, 'column': 1},
+          ],
+          'orders': [],
+        }),
+        200,
+      );
+    });
+    await tester.pumpWidget(
+      Restaurant(PosApi('http://localhost', 'test', client)),
+    );
+    await tester.pumpAndSettle();
+    for (final label in [
+      'Choose table · Takeaway',
+      'Table 12',
+      'Use Table 12',
+      'Tea',
+      'Review order',
+      'Send to kitchen',
+    ]) {
+      await tester.tap(find.textContaining(label).last);
+      await tester.pumpAndSettle();
+    }
+    expect(submitted?['seat'], 'Table 12');
+    expect(find.text('Choose table · Takeaway'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
   for (final kiosk in [false, true]) {
     testWidgets(kiosk ? 'Windows takeaway' : 'phone table order', (
       tester,
@@ -352,16 +707,16 @@ void main() {
     await tester.pumpAndSettle();
     for (final label in [
       'Tickets (1)',
-      'Collect cash',
+      'Collect payment',
       'Cancel',
-      'Collect cash',
-      'Confirm cash',
+      'Collect payment',
+      'Confirm Cash',
     ]) {
       expect(paid, isNull);
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
     }
-    expect(paid, {'stage': 'Served', 'cash': 9900});
+    expect(paid, {'stage': 'Served', 'method': 'Cash', 'amount': 9900});
     expect(find.text('No open tickets'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });

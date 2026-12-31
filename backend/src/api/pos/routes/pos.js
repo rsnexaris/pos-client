@@ -9,6 +9,8 @@ module.exports = {
     ["GET", "/pos", "read"],
     ["POST", "/pos", "order"],
     ["POST", "/pos/sync", "sync"],
+    ["POST", "/pos/:id/table", "move"],
+    ["POST", "/pos/:id/edit", "edit"],
     ["POST", "/pos/:id", "update"],
   ].map(([method, path, action]) => ({
     method,

@@ -7,6 +7,7 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
+  "bills.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
@@ -33,7 +34,12 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
+# C++/WinRT uses exceptions for HRESULT failures and coroutines for file requests.
+get_target_property(runner_definitions ${BINARY_NAME} COMPILE_DEFINITIONS)
+list(REMOVE_ITEM runner_definitions "_HAS_EXCEPTIONS=0")
+set_property(TARGET ${BINARY_NAME} PROPERTY COMPILE_DEFINITIONS "${runner_definitions}")
+target_compile_features(${BINARY_NAME} PRIVATE cxx_std_20)
+target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "windowsapp.lib" "comdlg32.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

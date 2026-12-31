@@ -1,5 +1,4 @@
 "use strict";
-const actions = require("../pos/actions");
 const { query, catalog } = require("../pos/catalog");
 const { board } = require("../pos/orders");
 const indiaDay = () =>
@@ -158,6 +157,7 @@ async function report(ctx, outlet, db) {
     code: outlet.code,
     orders,
     products,
+    layout: await require("../pos/tables").read(db, outlet.id),
     devices: await require("../pos/stations").list(db, outlet),
     expenses,
     bills: [...bills.values()],
@@ -284,12 +284,11 @@ module.exports = (app) => {
       },
     ],
     ["GET", "/:code/report", report],
+    ["POST", "/:code/tables", require("../pos/tables").save],
     ["POST", "/:code/devices", require("../pos/stations").configure],
     ["POST", "/:code/products", product],
     ["POST", "/:code/expenses", expense],
     ["POST", "/:code/expenses/:id/void", voidExpense],
-    ["POST", "/:code/tickets", actions.order],
-    ["POST", "/:code/tickets/:id", actions.update],
   ];
   app.server.routes({
     type: "admin",
@@ -310,8 +309,6 @@ module.exports = (app) => {
           .where({ code: ctx.params.code })
           .first();
         if (!outlet) ctx.throw(404, "Unknown outlet");
-        if (handler === actions.order || handler === actions.update)
-          return handler(ctx, outlet, true);
         ctx.body = await app.db.transaction(({ trx }) =>
           handler(ctx, outlet, trx, app),
         );

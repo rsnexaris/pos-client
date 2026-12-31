@@ -44,7 +44,7 @@ Update this file in the same change as each implementation. Check a task after v
 
 ## Restaurant Office
 - [x] Serve the browser app from Strapi, require Super Admin access, and reject device keys and editor sessions.
-- [x] Connect the outlet picker, daily overview, order board, cash settlement and paid bill detail to POS records.
+- [x] Show the outlet picker, daily overview, read-only open orders and paid bill details.
 - [x] Create and edit dishes, category and kitchen links, availability, prices and effective unit costs.
 - [x] Track operating expenses, duplicate request prevention, void reasons and historical food costs.
 - [x] Calculate daily sales, product contributions, missing costs and outlet comparisons. Render CSV controls and a printable receipt.
@@ -127,3 +127,28 @@ Update this file in the same change as each implementation. Check a task after v
 - [ ] Review menu margins, waste, retention and anomalies against historical outcomes.
 - [ ] Require human confirmation for voice orders, scanned invoices and suggested actions.
 - [ ] Add audited automation rules, webhooks and privacy review for optional vision features.
+
+## Ticket changes and billing
+
+- [x] Edit synced open tickets before the first station completes, preserving history and rejecting stale revisions.
+- [x] Record Cash, UPI or Card, preserve offline retries and separate the cash tally from all paid bills.
+- [x] Render bill PDFs, add Android WhatsApp sharing and Windows Share, and expose system printing for open and recent paid tickets.
+- [ ] Verify a packaged Windows build, printer drivers and WhatsApp handoff on actual counter devices.
+
+## Outlet seating
+
+- [x] Configure area, position, capacity and numeric table ID in Restaurant Office for each outlet.
+- [x] Select a table on phones and Windows, display open counts, and keep manual entry for outlets without layouts.
+- [x] Transfer unpaid tickets after cooking starts or finishes. Preserve station progress and update outstanding pickup alerts.
+- [x] Test layout isolation, occupied tables, role checks, concurrent changes, receipt assignment and payment locking.
+
+## Staff and administrator access
+
+- [x] Allow captains and cashiers to edit eligible tickets and move unpaid tickets. Keep payment collection with cashiers.
+- [x] Remove Office ticket writes and limit StoreAdmin and BusinessOwner POS accounts to sales reporting.
+- [x] Test staff editing, admin write denial, report visibility and the read-only Office bill view.
+
+## Kiosk sign-in
+
+- [x] Route named Kiosk logins to self-service in the regular Flutter app. Keep dedicated kiosk builds locked to kiosk credentials.
+- [x] Test logins and takeaway orders on both Flutter configurations and reject cashier logins on dedicated kiosks.

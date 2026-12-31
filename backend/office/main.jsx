@@ -25,11 +25,12 @@ const nonce = () =>
   ).join("");
 const tabs = [
   "Overview",
-  "Billing",
+  "Bill history",
   "Products",
   "Costs",
   "Reports",
   "Stations",
+  "Tables",
 ];
 const icons = [
   "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
@@ -39,6 +40,7 @@ const icons = [
   "M4 20V4 M4 20h17 M9 16v-5 M14 16V5 M19 16V8",
   "M4 8a9 9 0 1 1 0 8 M4 3v6h6",
   "M10 4H4v16h6 M9 12h12 M16 7l5 5-5 5",
+  "M3 7h18v5H3z M5 12v7 M19 12v7 M9 12v4 M15 12v4",
 ];
 function Icon({ i }) {
   return (
@@ -558,7 +560,7 @@ function Sales({ data, m, open, go }) {
     <>
       <div className="stats">
         <Stat
-          title="Cash sales"
+          title="Total sales"
           value={money(m.sales)}
           caption={total + " paid bills"}
         />
@@ -587,7 +589,7 @@ function Sales({ data, m, open, go }) {
           title="Open orders"
           action={
             <button className="text" onClick={() => go(1)}>
-              Billing →
+              Bill history →
             </button>
           }
         >
@@ -680,9 +682,7 @@ function Billing({ data, open, file }) {
               time(b.createdAt),
               <Status s={b.stage} />,
               money(b.total),
-              <button onClick={() => open({ bill: b })}>
-                {b.stage === "Served" ? "Collect" : "Review"}
-              </button>,
+              <button onClick={() => open({ bill: b })}>View</button>,
             ])}
         />
       </Card>
@@ -936,7 +936,7 @@ function Reports({ m, data, file }) {
         />
       </Card>
       <Card
-        title="Cash sales by day"
+        title="Sales by day"
         action={
           <Download
             file={file + "-daily"}
@@ -1158,101 +1158,152 @@ function ExpenseForm({ data, save }) {
     </form>
   );
 }
-function NewOrder({ data, save }) {
-  const [q, set] = useState(""),
-    [cart, change] = useState({}),
-    [key] = useState(nonce);
-  const lines = Object.values(cart);
-  const total = lines.reduce((s, l) => s + l.price * l.qty, 0);
-  function add(p, n) {
-    const updated = { ...cart };
-    const qty = (cart[p.id]?.qty || 0) + n;
-    if (qty > 99 || (!cart[p.id] && lines.length >= 50)) return;
-    if (qty) updated[p.id] = { ...p, qty };
-    else delete updated[p.id];
-    change(updated);
-  }
-  function submit(e) {
-    e.preventDefault();
-    const { table, note } = Object.fromEntries(new FormData(e.target));
-    save(
-      "/tickets",
+function Tables({ data, save, busy }) {
+  const layout = data.layout ?? { version: 0, tables: [] };
+  const [tables, set] = useState(layout.tables);
+  const areas = [...new Set(tables.map((t) => t.area.trim()).filter(Boolean))];
+  const update = (i, change) =>
+    set(tables.map((t, index) => (i === index ? { ...t, ...change } : t)));
+  const add = () => {
+    const area = tables.at(-1)?.area || "Main hall";
+    let number = 1,
+      cell = 0;
+    while (tables.some((t) => t.number === number)) number++;
+    while (
+      tables.some(
+        (t) =>
+          t.area === area &&
+          t.row === Math.floor(cell / 5) + 1 &&
+          t.column === 1 + (cell % 5),
+      )
+    )
+      cell++;
+    set([
+      ...tables,
       {
-        key,
-        seat: table ? "Table " + Number(table) : "Takeaway",
-        note,
-        items: lines.map(({ id, price, qty }) => ({ id, price, qty })),
+        number,
+        area,
+        seats: 4,
+        row: 1 + Math.floor(cell / 5),
+        column: 1 + (cell % 5),
       },
-      "Order sent to kitchen",
-    );
-  }
+    ]);
+  };
+  const count = (t) =>
+    data.orders.filter((o) => o.seat === "Table " + t.number).length;
   return (
-    <form onSubmit={submit}>
-      <h2>New order</h2>
-      <input
-        placeholder="Find an available dish"
-        value={q}
-        onChange={(e) => set(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") e.preventDefault();
-        }}
-      />
-      <div className="picker">
-        {data.products
-          .filter(
-            (p) =>
-              p.available && p.title.toLowerCase().includes(q.toLowerCase()),
-          )
-          .map((p) => (
+    <form
+      className="table-plan"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save(
+          "/tables",
+          { version: layout.version, tables },
+          "Table layout saved",
+        );
+      }}
+    >
+      <div className="row">
+        <h2>
+          {data.outlet} · {tables.length} tables
+        </h2>
+        <button
+          type="button"
+          className="light"
+          disabled={busy || tables.length >= 999}
+          onClick={add}
+        >
+          ＋ Add table
+        </button>
+        <button disabled={busy}>Save layout</button>
+      </div>
+      <p>
+        Use a unique table number across this outlet. Row and column set the
+        position within each area. Save an empty layout to use manual table
+        entry.
+      </p>
+      {areas.map((area) => (
+        <section key={area}>
+          <h3>{area}</h3>
+          <div className="floor-grid">
+            {tables.map(
+              (t, i) =>
+                t.area.trim() === area && (
+                  <button
+                    key={i}
+                    type="button"
+                    className={count(t) ? "occupied" : "free"}
+                    style={{ gridRow: t.row, gridColumn: t.column }}
+                    onClick={() =>
+                      document.getElementById("table-" + i).focus()
+                    }
+                  >
+                    Table {t.number}
+                    <small>
+                      {t.seats} seats · {count(t) ? count(t) + " open" : "Free"}
+                    </small>
+                  </button>
+                ),
+            )}
+          </div>
+        </section>
+      ))}
+      <datalist id="area-names">
+        {areas.map((a) => (
+          <option value={a} key={a} />
+        ))}
+      </datalist>
+      <fieldset disabled={busy}>
+        {tables.map((t, i) => (
+          <div key={i} className="table-line">
+            <label>
+              Area
+              <input
+                id={"table-" + i}
+                required
+                list="area-names"
+                maxLength={40}
+                value={t.area}
+                onChange={(e) => update(i, { area: e.target.value })}
+              />
+            </label>
+            {[
+              ["number", "Table ID", 999],
+              ["seats", "Seats", 99],
+              ["row", "Row", 50],
+              ["column", "Column", 20],
+            ].map(([key, label, max]) => (
+              <label key={key}>
+                {label}
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  max={max}
+                  value={t[key] || ""}
+                  onChange={(e) => update(i, { [key]: Number(e.target.value) })}
+                />
+              </label>
+            ))}
             <button
               type="button"
-              className="text"
-              key={p.id}
-              onClick={() => add(p, 1)}
+              className="light"
+              onClick={() => set(tables.filter((_, n) => n !== i))}
             >
-              {p.title}
-              <span>{money(p.price)} ＋</span>
+              Remove
             </button>
-          ))}
-      </div>
-      {lines.map((l) => (
-        <div className="line" key={l.id}>
-          <span>{l.title}</span>
-          <button className="light" type="button" onClick={() => add(l, -1)}>
-            −
-          </button>
-          {l.qty}
-          <button className="light" type="button" onClick={() => add(l, 1)}>
-            +
-          </button>
-          <b>{money(l.price * l.qty)}</b>
-        </div>
-      ))}
-      <label>
-        Table number · leave empty for takeaway
-        <input name="table" type="number" min="1" max="999" />
-      </label>
-      <label>
-        Kitchen instructions
-        <input name="note" maxLength="180" />
-      </label>
-      <button disabled={!total}>Send to kitchen · {money(total)}</button>
+          </div>
+        ))}
+      </fieldset>
     </form>
   );
 }
-function Bill({ b, data, save }) {
-  const [confirm, set] = useState(false);
+function Bill({ b, data }) {
   const paid = !!b.payment;
-  const next = {
-    Queued: "Start preparing",
-    Preparing: "Mark ready",
-    Ready: "Mark served",
-    Served: "Collect cash",
-  };
   return (
     <section className="receipt">
       <small>
-        {paid ? "CASH RECEIPT" : "OPEN ORDER"} · #{b.id}
+        {paid ? "RECEIPT" : "OPEN ORDER"} · #{b.id}
       </small>
       <h2>{data.outlet}</h2>
       <p>
@@ -1271,7 +1322,7 @@ function Bill({ b, data, save }) {
       ))}
       <div className="line">
         <span>
-          <b>{paid ? "Paid in cash" : "Order total"}</b>
+          <b>{paid ? "Paid by " + b.method : "Order total"}</b>
         </span>
         <strong>{money(b.total)}</strong>
       </div>
@@ -1286,22 +1337,6 @@ function Bill({ b, data, save }) {
         <button className="light" onClick={() => window.print()}>
           Print
         </button>
-        {!paid && (
-          <button
-            onClick={() => {
-              if (b.stage === "Served" && !confirm) return set(true);
-              save(
-                "/tickets/" + b.id,
-                { stage: b.stage, cash: b.total },
-                confirm ? "Cash recorded" : "Order updated",
-              );
-            }}
-          >
-            {confirm
-              ? "Confirm cash received · " + money(b.total)
-              : next[b.stage]}
-          </button>
-        )}
       </div>
     </section>
   );
@@ -1333,12 +1368,11 @@ function Modal({ panel, data, save, close, busy, error }) {
         </button>
       </header>
       <fieldset disabled={busy}>
-        {panel.bill && <Bill b={panel.bill} data={data} save={save} />}
+        {panel.bill && <Bill b={panel.bill} data={data} />}
         {panel.product && (
           <ProductForm p={panel.product} data={data} save={save} />
         )}
         {panel.expense && <ExpenseForm data={data} save={save} />}
-        {panel.order && <NewOrder data={data} save={save} />}
         {panel.void && (
           <form
             onSubmit={(e) => {
@@ -1431,8 +1465,7 @@ function Office({ session, exit }) {
     try {
       const r = await api(path, body);
       open(null);
-      say(msg + (path === "/tickets" ? " · #" + r.id : ""));
-      if (path === "/tickets") go(1);
+      say(msg);
       await load();
       return r;
     } catch (e) {
@@ -1440,10 +1473,12 @@ function Office({ session, exit }) {
       wait(false);
     }
   }
-  const View = [Sales, Billing, Products, Costs, Reports, Stations][page];
+  const View = [Sales, Billing, Products, Costs, Reports, Stations, Tables][
+    page
+  ];
   const action = [
-    ["New order", { order: true }],
-    ["New order", { order: true }],
+    null,
+    null,
     ["Add product", { product: {} }],
     ["Record expense", { expense: true }],
   ][page];
@@ -1533,7 +1568,7 @@ function Office({ session, exit }) {
             </button>
           )}
         </header>
-        {page !== 2 && page !== 5 && (
+        {page !== 2 && page !== 5 && page !== 6 && (
           <form
             className="dates"
             key={code + dates.from + dates.to}
@@ -1578,7 +1613,7 @@ function Office({ session, exit }) {
           <View
             save={save}
             busy={busy}
-            key={code}
+            key={page === 6 ? code + "-" + data.layout.version : code}
             data={data}
             m={metrics(data)}
             open={show}
@@ -1604,6 +1639,7 @@ function Office({ session, exit }) {
   );
 }
 export {
+  Tables,
   Stations,
   Login,
   Sales,
@@ -1611,7 +1647,6 @@ export {
   Products,
   Costs,
   Reports,
-  NewOrder,
   ProductForm,
   ExpenseForm,
   Bill,

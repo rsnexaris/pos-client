@@ -11,12 +11,12 @@ Each outlet has its own menu, POS users, tickets and daily cash totals. Run the 
 
 | Persona | POS access |
 | --- | --- |
-| Cashier | Take orders, advance kitchen and service stages, settle cash and view the outlet cash total |
-| Captain | Take orders, receive station alerts, acknowledge pickup and mark ready tickets served. No cash collection or daily totals |
+| Cashier | Take orders, advance kitchen and service stages, edit open tickets, move tables, record payments and view the outlet cash total |
+| Captain | Take orders, edit open tickets, move tables, receive station alerts, acknowledge pickup and mark ready tickets served. No cash collection or daily totals |
 | Kitchen | See and complete routed items separately for each station |
 | Kiosk | Browse the menu and place takeaway orders |
-| StoreAdmin | Cashier functions and a daily sales summary for the assigned outlet |
-| BusinessOwner | Cashier functions at the assigned outlet and daily sales summaries across all outlets in this single-business installation |
+| StoreAdmin | Read-only daily sales for the assigned outlet |
+| BusinessOwner | Read-only daily sales across all outlets |
 
 POS personas are separate from Strapi administrator accounts. Only Strapi Super Admins manage the directory and use Restaurant Office.
 
@@ -79,14 +79,16 @@ Fresh installs populate empty outlets from backend/menus with SEED_MENUS=true. S
 
 ## Restaurant Office
 
+Restaurant Office is for reports and administration. Super Admins configure outlets, tables, stations, products and costs. Use a Captain or Cashier account in Flutter for ticket edits and table changes. Only a Cashier can record payments. Sync outstanding mobile work before upgrading, restart Strapi, then update the Flutter terminals and reload the portal.
+
 Open [Restaurant Office](http://localhost:1337/office/index.html) on the Mac after restarting Strapi. Sign in with the email and password of a Strapi Super Admin. No extra server or device key is needed. The office uses Strapi admin sessions. Super Admins can access both outlets. Other roles and POS device keys cannot use the office API. For another device use the same trusted HTTPS deployment as the staff app with restricted admin access.
 
-The outlet picker changes which outlet you manage. The date range covers inclusive Indian calendar days, up to 93 days at a time. Open orders and current menu availability always show current data. Overview and Billing refresh every 20 seconds while visible and idle. Use Refresh to load changes elsewhere.
+The outlet picker changes which outlet you manage. The date range covers inclusive Indian calendar days, up to 93 days at a time. Open orders and current menu availability always show current data. Overview and Bill history refresh every 20 seconds while visible and idle. Use Refresh to load changes elsewhere.
 
 | Page | Workflow |
 | --- | --- |
 | Overview | Inspect paid sales, money outstanding, estimated balance, top items and missing unit costs. |
-| Billing | Create a table or takeaway order, progress it through the kitchen, confirm exact cash after service, find paid bills and print receipts. Each printed cash receipt uses the payment ID. |
+| Bill history | View open tickets, review paid bills, export payments and print receipts. Ticket actions are available in the staff app only. |
 | Products | Add or edit a menu item. Pick or type a category and station. Set the selling price and estimated per-portion cost in rupees. Turn availability off to retire an item without losing its history. |
 | Costs | Record dated operating expenses. To correct a mistake, void the entry with a reason and enter the replacement. |
 | Reports | Compare both outlets, review daily sales and product contribution, and download CSV files. |
@@ -114,7 +116,7 @@ Refresh Content Manager after startup. A super administrator can inspect all ele
 | Dishes | menu_items | One offering per outlet and title, linked to a category and station |
 | Tickets | sales_tickets | One order per outlet, source role and request key |
 | Ticket Lines | ticket_lines | One line per ticket and position, with each menu item allowed once per ticket |
-| Payments | payments | One cash settlement per ticket in the pilot |
+| Payments | payments | One Cash, UPI or Card settlement per ticket |
 | Product Costs | dish_costs | Effective unit cost by dish and creation timestamp |
 | Expense Categories | expense_categories | Unique operating expense category |
 | Expenses | expenses | Dated expense with outlet, category, entry reference and optional void reason |
@@ -169,7 +171,9 @@ flutter devices
 flutter run
 ```
 
-On Windows with Flutter desktop and the Visual Studio C++ desktop toolchain use the following for kiosk mode.
+The regular Android and Windows apps automatically open self-service when a named **Kiosk** user signs in. Enter the exact POS user name and passkey from the selected Strapi server. A kiosk user sees the menu and can place takeaway orders. Staff tickets, payments and table controls stay hidden. A Kiosk account needs a live connection to sign in.
+
+For a dedicated customer terminal use the kiosk-only build. This build also accepts legacy kiosk device keys with the Name field left blank and rejects staff accounts. On Windows with Flutter desktop and the Visual Studio C++ desktop toolchain run the following commands.
 
 ```powershell
 flutter run -d windows --dart-define=KIOSK=true
@@ -183,8 +187,8 @@ At startup enter the server origin and your POS login. Leave Name empty only for
 Restart the updated Strapi backend first. Stop the old Flutter process, run `flutter pub get` and start a new `flutter run` to register the native SQLite plugin. Hot reload alone cannot add the plugin. Keep the same app installation, server address, POS user, persona and outlet when recovering queued orders. Named cashier, StoreAdmin and BusinessOwner sessions can keep taking orders during a network outage. After restarting the app they must sign in online again. Captains, kitchen displays and kiosks require connectivity.
 
 1. Sign in online once for each outlet on each Android or iOS staff device. Use the same server address when reconnecting. Only legacy staff key accounts can reopen offline after restart, using the same server and key. Allow up to eight seconds for the connection check.
-2. While disconnected, use the cached menu and tickets. A local ticket starts with `L-`. Confirm kitchen delivery directly during the outage. Another terminal cannot see a new ticket until Strapi receives it. Designate one person to collect cash for each ticket.
-3. Draft quantities, table and note persist. Each submitted order, kitchen action and confirmed cash payment commits to device SQLite before the app attempts delivery. Tickets shows unconfirmed cash separately. Never collect the same payment twice.
+2. While disconnected, use the cached menu and tickets. A local ticket starts with `L-`. Confirm kitchen delivery directly during the outage. Another terminal cannot see a new ticket until Strapi receives it. Designate one person to collect payment for each ticket.
+3. Draft quantities, table and note persist. Each submitted order, kitchen action and confirmed payment commits to device SQLite before the app attempts delivery. Tickets shows unconfirmed cash separately. Never collect the same payment twice.
 4. Automatic retries run while the app is active, every six seconds when idle, on resume and after local changes. Tap the banner to retry. Reopen the app after a force quit. The phone must run the app to send stored work.
 5. Wait for the pending count to clear. A changed menu, competing payment or invalid device time can require staff review under Tickets. Confirm the original details at the counter and retry only after resolving the mismatch. Other valid tickets continue syncing. A rejected key locks access until a valid online sign-in. Do not uninstall, clear app storage or change server origins while work is pending.
 
@@ -192,10 +196,27 @@ The cache is in the app's private SQLite database, without separate database enc
 
 The server applies each ticket batch through `POST /api/pos/sync` in a transaction. The internal `mobile_events` ledger stores a unique event key, ticket reference, payload digest, device time and receipt time. Retried acknowledgements do not repeat the sale. Menu pricing and availability remain server validated. Kitchen steps already completed by another terminal are preserved. The original order and payment times determine the reporting dates, so keep device clocks accurate.
 
+## Outlet layouts and table changes
+
+In **Restaurant Office → Tables**, select the outlet and choose **Add table**. Enter the seating area, table ID (1–999), seats, row and column. For example, use Hall 1 and 2 in row 1, columns 1 and 2, then Terrace 3 in row 1, column 1. The preview uses your grid positions. Select **Save layout**. A table number must be unique within its outlet. Include all occupied numbers when setting up the first layout. Settle or move their tickets before removing them.
+
+On a staff phone or Windows counter, select **Choose table** above the menu, select an area and table, then confirm. The picker shows seat counts and open ticket counts. An occupied table can have several separate tickets. Without a saved layout, staff can still enter a number. Leaving the table blank creates a takeaway order.
+
+In **Tickets**, choose **Move table** or **Assign table**. Cashiers and captains can move a synced unpaid ticket in any kitchen stage, including after service. This requires a live connection. The number, items, totals and completed station work stay on the same ticket. Open pickup alerts and station screens refresh with the new table. Self-service kiosk orders start as takeaway and staff can assign a table later. Paid receipts retain the final table.
+
+## Ticket changes, payment and receipts
+
+Upgrade Strapi first and rebuild the cashier and kitchen apps together. Sync outstanding devices and back up SQLite before the upgrade. Rebuild the office bundle with `npm run build:office` in backend. Restart Strapi to install the new payment constraints and edit history. Older clients cannot advance a revised ticket.
+
+1. In the cashier or captain app, open **Tickets** and select **Edit ticket** on a synced Queued or Preparing ticket. Change quantities, remove items, search to add dishes, or update the kitchen note. Use **Move table** for seating changes. Edits require a live connection and stop once any station marks its part ready. Tell the kitchen if cooking already started. Saving keeps the ticket number and records the previous contents. Stale saves require a refresh.
+2. After service choose **Collect payment**, then **Cash**, **UPI** or **Card**. Verify the money was received before confirming. Digital transactions are recorded manually. Cash today excludes UPI and Card, while the paid count includes all methods.
+3. Use **Print bill** on an open ticket or expand **Recent paid bills** for the outlet's last 20 payments. Install the printer's Windows driver or Android print service, select the thermal printer and choose its roll width. The app fits the bill to the printable width up to 76 mm. Bluetooth or USB printers that only accept raw ESC/POS commands require a compatible driver or print service.
+4. On Android choose **WhatsApp PDF**. Select the recipient and confirm in WhatsApp or WhatsApp Business. On Windows choose **Share PDF** and select WhatsApp if registered in Windows Share. A pending local receipt is marked pending sync. Reprint the synced receipt for the final ticket number.
+
 ## Try a sale
 
 1. At Coastal 24 add two Neer Dosa (2 pcs) at ₹45 each, a Kundapura Chicken Ghee Roast at ₹299 and a Fresh Lime Soda at ₹99. The subtotal is ₹488. On a phone tap Review order.
-2. Enter a table number for dine-in or leave it blank for takeaway. Add a kitchen note. Submit once. Kiosk orders get a collection number and pay at the counter.
+2. Choose a table for dine-in or keep Takeaway. Add a kitchen note. Submit once. Kiosk orders get a collection number and pay at the counter.
 3. On the staff terminal open Tickets. Start cooking, mark ready and mark served. Other terminals refresh every six seconds.
 4. Collect the exact cash amount and confirm. The ticket leaves the open list and cash today increases by ₹488. The day resets at midnight in India.
 5. Mobile staff orders retry automatically. For online-only terminals, retry an unconfirmed submission with the original order key. Check the staff board before re-entering an order.
@@ -217,4 +238,4 @@ This uses a temporary on-disk mobile database and a separate temporary Strapi se
 
 ## Boundaries
 
-Sample prices are final amounts with no separate tax calculation. This pilot records cash after service. It does not issue fiscal invoices, charge a payment provider or route physical printers. Shared role keys and polling are for development only. Windows kiosk mode restricts app features and still requires OS lockdown. Native builds, live networking, accessibility and hardware need verification before service.
+Sample prices are final amounts with no separate tax calculation. This pilot records payment after service. It does not issue fiscal invoices or charge a payment provider. Shared role keys and polling are for development only. Windows kiosk mode restricts app features and still requires OS lockdown. Native builds, live networking, accessibility and hardware need verification before service.

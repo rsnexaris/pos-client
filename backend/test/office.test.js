@@ -67,16 +67,16 @@ test("sales, expense voids and incomplete cost coverage", () => {
 test("render owner pages, forms and receipt", () => {
   for (const [name, expected] of Object.entries({
     Login: "Open office",
-    Sales: "Cash sales",
+    Sales: "Total sales",
     Billing: "Paid bills",
     Products: "Ghee roast",
     Costs: "Power",
     Reports: "Contribution",
     Stations: "Assign a device",
-    NewOrder: "Send to kitchen",
+    Tables: "Save layout",
     ProductForm: "Edit product",
     ExpenseForm: "Record expense",
-    Bill: "CASH RECEIPT",
+    Bill: "Paid by Cash",
   })) {
     const rendered = renderToStaticMarkup(
       React.createElement(views.exports[name], {
@@ -87,5 +87,21 @@ test("render owner pages, forms and receipt", () => {
       }),
     );
     assert.ok(rendered.includes(expected), name);
+  }
+});
+
+test("open bills in the owner portal have no ticket actions", () => {
+  for (const stage of ["Queued", "Preparing", "Ready", "Served"]) {
+    const html = renderToStaticMarkup(
+      React.createElement(views.exports.Bill, {
+        data,
+        b: { ...data.orders[0], stage },
+      }),
+    );
+    assert.match(html, /OPEN ORDER/);
+    assert.doesNotMatch(
+      html,
+      /Move table|Collect payment|Start preparing|Mark ready|Mark served|Edit ticket|Payment mode/,
+    );
   }
 });

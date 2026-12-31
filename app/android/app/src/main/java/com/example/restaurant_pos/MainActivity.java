@@ -16,6 +16,7 @@ public final class MainActivity extends FlutterActivity {
 
     @Override public void configureFlutterEngine(FlutterEngine engine) {
         super.configureFlutterEngine(engine);
+        Bills.register(this, engine);
         new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), "restaurant/captain")
             .setMethodCallHandler((call, result) -> {
                 if ("stop".equals(call.method)) {

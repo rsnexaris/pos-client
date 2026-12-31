@@ -250,7 +250,9 @@ class OfflinePos extends PosApi {
       if (r['problem'] != null) issues.add(o);
       if (o['stage'] == 'Paid') {
         if (n > 0 && r['problem'] == null) pendingPaid.add(o);
-        if (n > 0 && _day(r['last_event'] as int) == today) {
+        if (n > 0 &&
+            (o['method'] ?? 'Cash') == 'Cash' &&
+            _day(r['last_event'] as int) == today) {
           unconfirmedCash += o['total'] as int;
         }
       } else {
@@ -272,6 +274,14 @@ class OfflinePos extends PosApi {
   Future<Json> call([Json? body, String suffix = '']) async {
     if (locked) throw Rejected(401);
     if (body == null) return db.transaction(_view);
+    // Edits require a live revision check against the kitchen board.
+    if (suffix.endsWith('/edit') || suffix.endsWith('/table')) {
+      await _running;
+      if (locked || offline) throw Rejected(409);
+      final result = await super.call(body, suffix);
+      await sync();
+      return result;
+    }
     return db.transaction((tx) async {
       final at = _now();
       final create = suffix.isEmpty;
@@ -353,11 +363,25 @@ class OfflinePos extends PosApi {
         if (index < 0 ||
             index >= 4 ||
             order['stage'] != body['stage'] ||
-            (index == 3 && order['total'] != body['cash'])) {
+            (order['version'] ?? 0) != (body['version'] ?? 0) ||
+            (index == 3 &&
+                (order['total'] != (body['amount'] ?? body['cash']) ||
+                    !const [
+                      'Cash',
+                      'UPI',
+                      'Card',
+                    ].contains(body['method'] ?? 'Cash')))) {
           throw Rejected(409);
         }
         if (order['documentId'] != null) {
           payload['documentId'] = order['documentId'];
+        }
+        if (index == 3) {
+          order['method'] = body['method'] ?? 'Cash';
+          order['paidAt'] = DateTime.fromMillisecondsSinceEpoch(
+            at,
+            isUtc: true,
+          ).toIso8601String();
         }
         order['stage'] = _stages[index + 1];
         await tx.update(
@@ -463,7 +487,11 @@ class OfflinePos extends PosApi {
             final summary = _decode(profile['snapshot']);
             final today = _day(_now());
             final current = summary['cashDay'] == today;
-            summary['cash'] = (current ? summary['cash'] : 0) + answer['total'];
+            summary['cash'] =
+                (current ? summary['cash'] : 0) +
+                (((events.last['body'] as Json)['method'] ?? 'Cash') == 'Cash'
+                    ? answer['total']
+                    : 0);
             summary['count'] = (current ? summary['count'] : 0) + 1;
             summary['cashDay'] = today;
             await tx.update(

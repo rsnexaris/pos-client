@@ -10,13 +10,14 @@ import 'package:material_ui/material_ui.dart';
 import 'api.dart';
 import 'connect.dart';
 import 'offline.dart';
+import 'tables.dart';
+import 'billing.dart';
 
 const kioskMode = bool.fromEnvironment('KIOSK');
 const ink = Color(0xff103d37), paper = Color(0xfff6f5ef);
-String money(int n) =>
-    '₹${n ~/ 100}${n % 100 == 0 ? '' : '.${(n % 100).toString().padLeft(2, '0')}'}';
+
 void main() =>
-    runApp(Connect(kioskMode, (api) => Restaurant(api, kiosk: kioskMode)));
+    runApp(Connect(kioskMode, (api, kiosk) => Restaurant(api, kiosk: kiosk)));
 
 class Restaurant extends StatelessWidget {
   final PosApi api;
@@ -54,7 +55,8 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
       widget.api is OfflinePos ? widget.api as OfflinePos : null;
   int queued = 0, localCash = 0;
   bool offline = false, syncing = false, restored = false;
-  List<Json> issues = [], pendingPaid = [];
+  List<Json> tables = [];
+  List<Json> issues = [], pendingPaid = [], receipts = [];
   String? storageError;
   String? syncWarning;
 
@@ -120,6 +122,7 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
   String persona = 'Staff';
   List<Json> alerts = [], daily = [];
   bool get captain => persona == 'Captain';
+  bool get reporting => persona == 'StoreAdmin' || persona == 'BusinessOwner';
   bool reading = false;
   static const notifications = MethodChannel('restaurant/captain');
   bool shiftAlerts = false, changingAlerts = false;
@@ -282,6 +285,8 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
         queued = data['pending'] ?? 0;
         localCash = data['localCash'] ?? 0;
         issues = List<Json>.from(data['issues'] ?? []);
+        tables = List<Json>.from(data['tables'] ?? []);
+        receipts = List<Json>.from(data['receipts'] ?? []);
         pendingPaid = List<Json>.from(data['pendingPaid'] ?? []);
         outletName = data['outletName'] ?? 'Restaurant POS';
         menu = List<Json>.from(data['menu']);
@@ -337,6 +342,13 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
     final number = table.text.trim();
     if (number.isNotEmpty && !RegExp(r'^[1-9]\d{0,2}$').hasMatch(number)) {
       message('Enter a table from 1 to 999');
+      return;
+    }
+    if (pending == null &&
+        number.isNotEmpty &&
+        tables.isNotEmpty &&
+        !tables.any((t) => t['number'].toString() == number)) {
+      message('Choose a table from the current layout.');
       return;
     }
     final random = Random.secure();
@@ -409,28 +421,109 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
     }
   }
 
+  Widget tableButton() {
+    final number = table.text;
+    final area = tables
+        .where((t) => t['number'].toString() == number)
+        .firstOrNull?['area'];
+    return OutlinedButton.icon(
+      onPressed: frozen
+          ? null
+          : () async {
+              final choice = await pickTable(
+                context,
+                tables,
+                orders,
+                number,
+                offline: offline,
+              );
+              if (!mounted || choice == null || frozen) return;
+              setState(() => table.text = choice);
+              await saveDraft();
+            },
+      icon: const Icon(Icons.table_restaurant_outlined),
+      label: Text(
+        number.isEmpty
+            ? 'Choose table · Takeaway'
+            : "Table $number${area == null ? '' : ' · $area'} · Change",
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
+  }
+
+  Future<void> moveTable(Json order) async {
+    final current = order['seat'] == 'Takeaway'
+        ? ''
+        : order['seat'].toString().substring(6);
+    final choice = await pickTable(
+      context,
+      tables,
+      orders,
+      current,
+      ticket: order,
+    );
+    if (!mounted || choice == null || busy) return;
+    final seat = choice.isEmpty ? 'Takeaway' : 'Table $choice';
+    setState(() {
+      busy = true;
+      revision++;
+    });
+    try {
+      await widget.api.call({
+        'seat': seat,
+        'version': order['version'],
+        'documentId': order['documentId'],
+      }, "/${order['id']}/table");
+      if (mounted) message("Ticket #${order['id']} moved to $seat");
+    } catch (e) {
+      if (mounted) {
+        message(
+          e is Rejected
+              ? 'Ticket or layout changed. Refresh before moving.'
+              : 'Move unconfirmed. Check the ticket before retrying.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => busy = false);
+        await reconnect();
+      }
+    }
+  }
+
+  Future<void> edit(Json order) async {
+    final body = await showDialog<Json>(
+      context: context,
+      builder: (_) => TicketEditor(order, menu),
+    );
+    if (body == null || !mounted || busy) return;
+    setState(() {
+      busy = true;
+      revision++;
+    });
+    try {
+      await widget.api.call(body, "/${order['id']}/edit");
+      if (mounted) message("Ticket #${order['id']} updated");
+    } catch (e) {
+      if (mounted) {
+        message(
+          e is Rejected
+              ? "Ticket or menu changed. Check the refreshed board."
+              : "Edit unconfirmed. Check the ticket before retrying.",
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => busy = false);
+        await refresh();
+      }
+    }
+  }
+
   Future<void> advance(Json order) async {
     final pay = order['stage'] == 'Served';
-    if (pay) {
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('Cash received for #${order['id']}?'),
-          content: Text('Confirm ${money(order['total'])} in cash.'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Confirm cash'),
-            ),
-          ],
-        ),
-      );
-      if (ok != true || !mounted) return;
-    }
+    final method = pay ? await paymentMode(context, order) : null;
+    if (!mounted || (pay && method == null)) return;
     setState(() {
       busy = true;
       revision++;
@@ -438,13 +531,14 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
     try {
       await widget.api.call({
         'stage': order['stage'],
-        if (pay) 'cash': order['total'],
+        'version': ?order['version'],
+        if (pay) ...{'method': method, 'amount': order['total']},
       }, '/${order['ref'] ?? order['id']}');
       if (mounted && pay) {
         message(
           store == null
-              ? 'Cash recorded for #${order['id']}'
-              : 'Cash saved locally for #${order['id']}. Do not collect again.',
+              ? '$method recorded for #${order['id']}'
+              : '$method saved locally for #${order['id']}. Do not collect again.',
         );
       }
     } catch (_) {
@@ -558,7 +652,11 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
             if (busy || (!loaded && error == null))
               const LinearProgressIndicator(),
             Expanded(
-              child: page == 1
+              child: !loaded
+                  ? const SizedBox.shrink()
+                  : reporting
+                  ? salesReport()
+                  : page == 1
                   ? board()
                   : wide
                   ? Row(
@@ -584,7 +682,7 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
           ],
         ),
       ),
-      bottomNavigationBar: widget.kiosk
+      bottomNavigationBar: widget.kiosk || reporting || !loaded
           ? null
           : NavigationBar(
               selectedIndex: page == 1 ? 1 : 0,
@@ -618,6 +716,8 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
       padding: const EdgeInsets.symmetric(horizontal: 14),
       child: Column(
         children: [
+          if (!widget.kiosk)
+            Align(alignment: Alignment.centerLeft, child: tableButton()),
           TextField(
             controller: search,
             onChanged: (_) => setState(() {}),
@@ -776,11 +876,14 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
                       const Divider(),
                     ],
                   ),
-                if (!widget.kiosk)
+                if (!widget.kiosk && tables.isEmpty)
                   TextField(
                     enabled: !frozen,
                     controller: table,
-                    onChanged: (_) => unawaited(saveDraft()),
+                    onChanged: (_) {
+                      setState(() {});
+                      unawaited(saveDraft());
+                    },
                     keyboardType: TextInputType.number,
                     decoration: const InputDecoration(
                       labelText: 'Table no. · blank for takeaway',
@@ -796,6 +899,7 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
               ],
             ),
           ),
+          if (!widget.kiosk && tables.isNotEmpty && page == 2) tableButton(),
           if (pending != null && !busy)
             const Text("Receipt unconfirmed. Retry this same order."),
           SizedBox(
@@ -820,29 +924,34 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
     ),
   );
 
+  Widget salesReport() => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      const Text(
+        'Daily sales',
+        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+      ),
+      for (final row in daily)
+        ListTile(
+          title: Text(row['name']),
+          subtitle: Text("${row['bills']} paid"),
+          trailing: Text(money(row['sales'] ?? 0)),
+        ),
+      if (daily.isEmpty) const Text('No sales to show today.'),
+    ],
+  );
+
   Widget board() {
     const actions = {
       'Queued': 'Start cooking',
       'Preparing': 'Mark ready',
       'Ready': 'Mark served',
-      'Served': 'Collect cash',
+      'Served': 'Collect payment',
     };
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         for (final a in alerts) pickupCard(a),
-        if (daily.isNotEmpty) ...[
-          const Text(
-            'Daily sales',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-          ),
-          for (final row in daily)
-            ListTile(
-              title: Text(row['name']),
-              subtitle: Text("${row['bills']} paid"),
-              trailing: Text(money(row['sales'] ?? 0)),
-            ),
-        ],
         if (!captain)
           Text(
             'Cash today   ${money(cash)}   ·   $count paid',
@@ -857,12 +966,28 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
             'Cash awaiting sync today · ${money(localCash)}',
             style: const TextStyle(fontWeight: FontWeight.bold),
           ),
+        if (!captain && receipts.isNotEmpty)
+          ExpansionTile(
+            title: const Text('Recent paid bills'),
+            children: [
+              for (final bill in receipts)
+                ListTile(
+                  title: Text(
+                    "#${bill['id']} · ${bill['seat']} · ${bill['method']} · ${money(bill['total'])}",
+                  ),
+                  subtitle: BillActions(outletName, bill),
+                ),
+            ],
+          ),
         for (final paid in pendingPaid)
           Card(
             child: ExpansionTile(
               title: Text("#${paid['id']} · ${money(paid['total'])}"),
-              subtitle: const Text("Cash saved · Awaiting sync"),
+              subtitle: Text(
+                "${paid['method'] ?? 'Cash'} saved · Awaiting sync",
+              ),
               children: [
+                BillActions(outletName, paid),
                 for (final line in paid['lines'])
                   ListTile(
                     title: Text("${line['qty']} × ${line['title']}"),
@@ -886,7 +1011,7 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
                   Text(issue['problem']),
                   if (issue['stage'] == 'Paid')
                     const Text(
-                      'Cash was recorded locally. Do not collect it again.',
+                      'Payment was recorded locally. Do not collect it again.',
                     ),
                   for (final line in issue['lines'])
                     Text(
@@ -942,6 +1067,33 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
                       o['note'],
                       style: const TextStyle(color: Colors.deepOrange),
                     ),
+                  if (o['version'] != null)
+                    TextButton.icon(
+                      onPressed:
+                          busy ||
+                              offline ||
+                              error != null ||
+                              (o['pending'] ?? 0) > 0
+                          ? null
+                          : () => moveTable(o),
+                      icon: const Icon(Icons.table_restaurant_outlined),
+                      label: Text(
+                        o['seat'] == 'Takeaway' ? 'Assign table' : 'Move table',
+                      ),
+                    ),
+                  if (o['editable'] == true)
+                    TextButton.icon(
+                      onPressed:
+                          offline ||
+                              busy ||
+                              error != null ||
+                              (o['pending'] ?? 0) > 0
+                          ? null
+                          : () => edit(o),
+                      icon: const Icon(Icons.edit_outlined),
+                      label: const Text('Edit ticket'),
+                    ),
+                  if (!captain) BillActions(outletName, o),
                   const SizedBox(height: 12),
                   Row(
                     children: [

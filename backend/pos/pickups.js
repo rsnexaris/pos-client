@@ -36,7 +36,7 @@ async function alerts(db, outlet) {
     const key = row.ticket_id + "-" + row.station_id;
     if (!queue.has(key))
       queue.set(key, {
-        key,
+        key: key+"-"+(row.table_number??0),
         ticket: row.ticket_id,
         stationId: row.station_id,
         station: row.name,

@@ -164,6 +164,68 @@ Future<void> main() async {
       'replay',
     );
     check((await send({'check': true}))['payments'] == 1, 'cash exactly once');
+    for (final method in ['UPI', 'Card']) {
+      final key = (method == 'UPI' ? '8' : '9') * 32;
+      await pos.call(order(key));
+      await pos.sync();
+      final sale = (await pos.call())['orders'].firstWhere(
+        (o) => o['ref'] == key,
+      );
+      await pos.call({
+        ...order(key),
+        'documentId': sale['documentId'],
+        'stage': 'Queued',
+        'version': 0,
+        'note': 'New note',
+      }, "/${sale['id']}/edit");
+      final edited = (await pos.call())['orders'].firstWhere(
+        (o) => o['ref'] == key,
+      );
+      check(
+        edited['note'] == 'New note' && edited['version'] == 1,
+        'live revision',
+      );
+      await pos.call({
+        'seat': 'Table 8',
+        'version': 1,
+        'documentId': edited['documentId'],
+      }, "/${sale['id']}/table");
+      final moved = (await pos.call())['orders'].firstWhere(
+        (o) => o['ref'] == key,
+      );
+      check(
+        moved['seat'] == 'Table 8' &&
+            moved['version'] == 2 &&
+            moved['note'] == 'New note',
+        'table move after edit',
+      );
+      online = false;
+      for (final stage in ['Queued', 'Preparing', 'Ready', 'Served']) {
+        await pos.call({
+          'stage': stage,
+          'version': 2,
+          if (stage == 'Served') ...{'amount': price * 2, 'method': method},
+        }, '/$key');
+      }
+      final waiting = await pos.call();
+      check(
+        waiting['localCash'] == 0 &&
+            waiting['pendingPaid'].single['method'] == method,
+        'digital pending',
+      );
+      online = true;
+      drop = true;
+      await pos.sync();
+      await pos.sync();
+      final done = await pos.call();
+      check(
+        done['cash'] == price * 2 &&
+            done['pending'] == 0 &&
+            done['receipts'].first['method'] == method &&
+            done['receipts'].first['seat'] == 'Table 8',
+        'digital replay',
+      );
+    }
     await pos.call({'stage': 'Queued'}, '/$b');
     await pos.sync();
     check(
@@ -209,7 +271,7 @@ Future<void> main() async {
     await pos.sync();
     check((await pos.call())['pending'] == 0, 'no kitchen regression');
     final counts = await send({'check': true});
-    check(counts['tickets'] == 4 && counts['payments'] == 1, 'exact counts');
+    check(counts['tickets'] == 6 && counts['payments'] == 3, 'exact counts');
     deny = true;
     await pos.sync();
     check(pos.locked, 'revocation');
@@ -243,7 +305,7 @@ Future<void> main() async {
     );
     await returning.db.close();
     stdout.writeln(
-      'PASS: offline restart, draft, cash, retry, outlet isolation, in-flight edits, conflicts, revocation, named logout and user isolation.',
+      'PASS: offline restart, draft, ticket revision, table transfer, Cash, UPI, Card, retry, outlet isolation, in-flight edits, conflicts, revocation, named logout and user isolation.',
     );
   } finally {
     client.close();

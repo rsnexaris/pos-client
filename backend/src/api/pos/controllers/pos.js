@@ -11,6 +11,11 @@ function protect(handler) {
       )
     )
       ctx.throw(403, "Unknown persona");
+    if (
+      ["StoreAdmin", "BusinessOwner"].includes(u.persona) &&
+      handler !== actions.read
+    )
+      ctx.throw(403, "Reporting access only");
     if (u.persona === "Captain") {
       if (handler === actions.update && ctx.request.body?.stage !== "Ready")
         ctx.throw(403, "Captains can only mark ready tickets served");
@@ -18,6 +23,8 @@ function protect(handler) {
         handler !== actions.update &&
         handler !== actions.read &&
         handler !== actions.order &&
+        handler !== actions.edit &&
+        handler !== actions.move &&
         handler !== actions.pickup
       )
         ctx.throw(403, "Captain access only");
@@ -39,6 +46,8 @@ module.exports = {
   sync: protect(require("../../../../pos/sync")),
   read: protect(actions.read),
   order: protect(actions.order),
+  move: protect(actions.move),
+  edit: protect(actions.edit),
   update: protect(actions.update),
   pickup: protect(actions.pickup),
 };

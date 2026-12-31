@@ -13,7 +13,7 @@ import 'station.dart';
 
 class Connect extends StatefulWidget {
   final bool kiosk;
-  final Widget Function(PosApi) connected;
+  final Widget Function(PosApi, bool kiosk) connected;
   const Connect(this.kiosk, this.connected, {super.key});
   @override
   State<Connect> createState() => _ConnectState();
@@ -32,6 +32,7 @@ class _ConnectState extends State<Connect> {
   String? error;
   PosApi? api;
   Json? station;
+  bool selfService = false;
   @override
   void dispose() {
     nameInput.dispose();
@@ -98,7 +99,7 @@ class _ConnectState extends State<Connect> {
           auth['token'] as String,
           candidate.client,
         );
-        if ((persona == 'Kiosk') != widget.kiosk) {
+        if (widget.kiosk && persona != 'Kiosk') {
           await candidate.signOut();
           throw StateError('Wrong role');
         }
@@ -122,7 +123,7 @@ class _ConnectState extends State<Connect> {
         return;
       }
       if (!widget.kiosk &&
-          persona != 'Captain' &&
+          (persona == null || persona == 'Cashier') &&
           (Platform.isAndroid || Platform.isIOS)) {
         final path = await getDatabasesPath();
         candidate = await OfflinePos.open(
@@ -140,12 +141,19 @@ class _ConnectState extends State<Connect> {
         return;
       }
       if (data['menu'] is! List) throw const FormatException();
-      if (data.containsKey('orders') == widget.kiosk) {
+      // A dedicated kiosk stays locked. A named Kiosk login on the
+      // regular build must also use the restricted self-service screen.
+      final kiosk = widget.kiosk || persona == 'Kiosk';
+      if (data.containsKey('orders') == kiosk) {
+        await candidate.signOut();
         throw StateError('Wrong role');
       }
       keyInput.clear();
       candidate.disconnect = disconnect;
-      setState(() => api = candidate);
+      setState(() {
+        selfService = kiosk;
+        api = candidate;
+      });
     } catch (e) {
       candidate.client.close();
       if (candidate is OfflinePos) {
@@ -168,7 +176,7 @@ class _ConnectState extends State<Connect> {
               'Cannot open local data. Check device storage.',
             StateError(message: 'Wrong role') =>
               widget.kiosk
-                  ? 'This kiosk needs a kiosk key.'
+                  ? 'This kiosk requires a Kiosk user or kiosk device key.'
                   : 'This staff terminal needs a staff key.',
             FormatException() =>
               'Unexpected response. Check the Strapi address.',
@@ -186,6 +194,7 @@ class _ConnectState extends State<Connect> {
     setState(() {
       api = null;
       station = null;
+      selfService = false;
       waiting = false;
       error = message;
     });
@@ -196,7 +205,7 @@ class _ConnectState extends State<Connect> {
     if (station != null) {
       return StationScreen(api!, station!, disconnect);
     }
-    if (api != null) return widget.connected(api!);
+    if (api != null) return widget.connected(api!, selfService);
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeData(colorSchemeSeed: const Color(0xff103d37)),
@@ -216,7 +225,7 @@ class _ConnectState extends State<Connect> {
                   Text(
                     widget.kiosk
                         ? 'Connect self-service kiosk'
-                        : 'Connect staff terminal',
+                        : 'Connect restaurant terminal',
                   ),
                   const SizedBox(height: 24),
                   TextField(

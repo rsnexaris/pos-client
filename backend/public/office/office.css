@@ -670,3 +670,15 @@ dialog h2 {
 }
 .counter .choice input { width: 18px; min-height: 18px; }
 .counter button + button { margin-left: 8px; }
+
+.table-plan {background:white; border:1px solid var(--line); border-radius:16px; padding:20px; min-width:0}
+.table-plan .row {flex-wrap:wrap}
+.table-plan h2 {margin-right:auto}
+.table-plan fieldset {min-width:0; padding:0; border:0}
+.table-line {display:grid; grid-template-columns:minmax(130px,2fr) repeat(4,minmax(72px,1fr)) auto; gap:10px; align-items:end; padding:12px 0; border-top:1px solid var(--line)}
+.table-line input {width:100%; min-width:0}
+.floor-grid {overflow:auto; display:grid; grid-auto-columns:130px;grid-auto-rows:72px;gap:10px; padding:14px; background:#f5f6f2; border-radius:12px; margin-bottom:20px}
+.floor-grid button {display:block; text-align:left; background:#e2f2ea; color:var(--ink)}
+.floor-grid button.occupied {background:#ffebc6; color:#704400}
+.floor-grid small {display:block; color:inherit}
+@media(max-width:850px){.table-line{grid-template-columns:repeat(2,minmax(0,1fr))}}

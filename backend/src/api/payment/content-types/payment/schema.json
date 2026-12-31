@@ -22,7 +22,7 @@
       "type": "enumeration",
       "required": true,
       "enum": [
-        "Cash"
+        "Cash", "UPI", "Card"
       ]
     },
     "amount": {

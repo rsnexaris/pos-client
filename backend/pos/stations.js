@@ -148,6 +148,9 @@ async function display(ctx) {
     const claimed = devices
       .filter((device) => !device.defaultCounter)
       .flatMap((device) => device.stations.map((s) => s.id));
+    const version = db.raw(
+      "(SELECT count(*) FROM ticket_edits e WHERE e.ticket_id=t.id) as version",
+    );
     const tickets = () => {
       const q = db("sales_tickets as t")
         .join("ticket_lines as l", "l.ticket_id", "t.id")
@@ -167,7 +170,7 @@ async function display(ctx) {
         ctx.throw(400, "Invalid station");
       const groups = await tickets()
         .where("t.id", id)
-        .distinct("t.stage", "l.station_id");
+        .distinct("t.stage", "l.station_id", version);
       if (requested === undefined && groups.length > 1)
         ctx.throw(409, "Select a station to complete");
       const ticket =
@@ -175,6 +178,8 @@ async function display(ctx) {
           ? groups[0]
           : groups.find((g) => g.station_id === requested);
       if (!ticket) ctx.throw(404, "Unknown ticket");
+      if (ticket.version !== (ctx.request.body.version ?? 0))
+        ctx.throw(409, "Refresh edited ticket");
       if (["Queued", "Preparing"].includes(ticket.stage)) {
         onCommit(() => require("./notifications").changed(user.outlet_id));
         await db("station_completions")
@@ -211,6 +216,7 @@ async function display(ctx) {
       .select(
         "t.id",
         "l.station_id",
+        version,
         "s.name as station",
         "t.table_number",
         "t.note",
@@ -224,6 +230,7 @@ async function display(ctx) {
       const key = r.id + "-" + r.station_id;
       if (!orders.has(key))
         orders.set(key, {
+          version: r.version,
           stationId: r.station_id,
           station: r.station,
           id: r.id,
