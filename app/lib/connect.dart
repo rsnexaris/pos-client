@@ -93,19 +93,20 @@ class _ConnectState extends State<Connect> {
           'name': name,
           'passkey': key,
         }, '/login');
-        persona = auth['persona'] as String;
+        persona = auth['kitchenDisplay'] == true
+            ? 'Kitchen'
+            : auth['persona'] as String;
         candidate = PosApi(
           uri.origin,
           auth['token'] as String,
           candidate.client,
         );
-        if (widget.kiosk && persona != 'Kiosk') {
+        if (widget.kiosk && persona != 'Kiosk' && persona != 'Kitchen') {
           await candidate.signOut();
           throw StateError('Wrong role');
         }
       }
-      if (!widget.kiosk &&
-          (persona == 'Kitchen' || (name.isEmpty && key.startsWith('kds_')))) {
+      if (persona == 'Kitchen' || (name.isEmpty && key.startsWith('kds_'))) {
         final board = await candidate.call(null, '/station');
         if (!mounted) {
           candidate.client.close();
@@ -176,7 +177,7 @@ class _ConnectState extends State<Connect> {
               'Cannot open local data. Check device storage.',
             StateError(message: 'Wrong role') =>
               widget.kiosk
-                  ? 'This kiosk requires a Kiosk user or kiosk device key.'
+                  ? 'This kiosk requires a Kiosk user, Kitchen user or assigned device key.'
                   : 'This staff terminal needs a staff key.',
             FormatException() =>
               'Unexpected response. Check the Strapi address.',

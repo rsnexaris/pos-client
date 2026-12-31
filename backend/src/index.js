@@ -160,6 +160,7 @@ module.exports = {
       await require("../pos/users").install(strapi, trx);
       const directory = await catalog(strapi);
       await importLegacy(strapi, trx, directory);
+      await require("../pos/preparation").install(trx);
       if (process.env.SEED_MENUS === "true") await seedMenus(strapi, directory);
       if ((await trx.raw("PRAGMA foreign_key_check")).length)
         throw Error("Foreign key violation");

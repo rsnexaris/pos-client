@@ -32,7 +32,8 @@ async function validate(app, { action, params }) {
         "Enter a passkey of at least 8 characters and up to 72 bytes.",
       );
   }
-  const kitchen = (data.persona ?? old?.persona) === "Kitchen";
+  const persona = data.persona ?? old?.persona;
+  const kitchen = persona === "Kitchen" || persona === "Kiosk";
   // Accept the original single-station payload from older admin clients.
   const links = data.stations ?? data.station;
   delete data.station;
@@ -50,10 +51,10 @@ async function validate(app, { action, params }) {
       .connection("pos_users")
       .where({
         outlet_id: outletId,
-        persona: "Kitchen",
         active: true,
         default_counter: true,
       })
+      .whereIn("persona", ["Kitchen", "Kiosk"])
       .whereNot("id", old?.id ?? -1)
       .first();
     if (other)
@@ -89,7 +90,12 @@ async function validate(app, { action, params }) {
       set: [...selected.values()].map((documentId) => ({ documentId })),
     };
   }
-  if (!isDefault && !selected.size && (data.active ?? old?.active ?? true))
+  if (
+    persona === "Kitchen" &&
+    !isDefault &&
+    !selected.size &&
+    (data.active ?? old?.active ?? true)
+  )
     throw new errors.ValidationError(
       "Select a kitchen station or make this the default counter.",
     );
@@ -116,12 +122,17 @@ async function device(
 async function install(app, db) {
   await db.raw(`CREATE TABLE IF NOT EXISTS pos_credentials(
  digest TEXT PRIMARY KEY NOT NULL,user_id INTEGER NOT NULL REFERENCES pos_users(id) ON DELETE CASCADE, expires INTEGER)`);
+  if (!(await db.schema.hasColumn("pos_credentials", "kitchen_session")))
+    await db.raw(
+      "ALTER TABLE pos_credentials ADD COLUMN kitchen_session INTEGER NOT NULL DEFAULT 0",
+    );
   await db.raw("DROP TRIGGER IF EXISTS pos_invalidate_login");
   await db("pos_users")
     .whereNull("default_counter")
     .update({ default_counter: false });
+  await db.raw("DROP INDEX IF EXISTS pos_one_default_counter");
   await db.raw(`CREATE UNIQUE INDEX IF NOT EXISTS pos_one_default_counter ON pos_users(outlet_id)
-    WHERE active=1 AND persona='Kitchen' AND default_counter=1`);
+    WHERE active=1 AND persona IN ('Kitchen','Kiosk') AND default_counter=1`);
   // Preserve device credentials while moving the old FK into Strapi's link table.
   for (const row of await db("pos_users")
     .whereNotNull("station_id")
@@ -203,6 +214,17 @@ async function login(ctx) {
     .first();
   const match = await bcrypt.compare(passkey, row?.passkey || dummy);
   if (!row?.passkey || !match) ctx.throw(401, "Invalid login");
+  // Grant kitchen access only to a fresh named login. Customer sessions
+  // and shared takeaway keys never inherit new station permissions.
+  const assigned =
+    row.persona === "Kiosk" &&
+    (row.default_counter ||
+      (
+        await userTable(strapi).findOne({
+          where: { id: row.id },
+          populate: ["stations"],
+        })
+      ).stations.length > 0);
   const token = "pos_" + randomBytes(32).toString("hex");
   await strapi.db.transaction(async ({ trx }) => {
     if (
@@ -218,9 +240,17 @@ async function login(ctx) {
       ctx.throw(401, "Account changed");
     await trx("pos_credentials").where("expires", "<=", now).delete();
     await credential(trx, row.id, digest(token), now + 12 * 3600000);
+    if (assigned)
+      await trx("pos_credentials")
+        .where({ digest: digest(token) })
+        .update({ kitchen_session: 1 });
   });
   attempts.delete(bucket);
-  ctx.body = { token, persona: row.persona };
+  ctx.body = {
+    token,
+    persona: row.persona,
+    ...(assigned ? { kitchenDisplay: true } : {}),
+  };
 }
 async function identity(ctx) {
   ctx.set("Cache-Control", "no-store");
@@ -245,8 +275,11 @@ async function identity(ctx) {
       "o.code",
       "o.name as outletName",
       "c.expires",
+      "c.kitchen_session",
     );
   if (!account) ctx.throw(401, "Sign in required");
+  if (account.persona === "Kiosk" && account.kitchen_session)
+    account.persona = "Kitchen";
   ctx.state.pos = account;
   return account;
 }

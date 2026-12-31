@@ -2,6 +2,7 @@
 const { randomBytes } = require("node:crypto");
 const { catalog, query } = require("./catalog");
 const users = require("./users");
+const prep = require("./preparation");
 async function install(db) {
   await db.raw(`CREATE TABLE IF NOT EXISTS station_completions (
  ticket_id INTEGER NOT NULL REFERENCES sales_tickets(id) ON DELETE RESTRICT,
@@ -9,14 +10,21 @@ async function install(db) {
  ready_at INTEGER NOT NULL, PRIMARY KEY(ticket_id,station_id))`);
 }
 async function counters(app, outletId) {
-  return query(app, "pos-user").findMany({
-    where: { outlet: { id: outletId }, persona: "Kitchen", active: true },
-    select: ["id", "name", "defaultCounter"],
+  const devices = await query(app, "pos-user").findMany({
+    where: {
+      outlet: { id: outletId },
+      persona: { $in: ["Kitchen", "Kiosk"] },
+      active: true,
+    },
+    select: ["id", "name", "defaultCounter", "persona"],
     populate: {
       stations: { select: ["id", "name"], orderBy: { name: "asc" } },
     },
     orderBy: { name: "asc" },
   });
+  return devices.filter(
+    (d) => d.persona === "Kitchen" || d.defaultCounter || d.stations.length,
+  );
 }
 async function list(db, outlet) {
   const devices = await counters(strapi, outlet.id);
@@ -35,7 +43,8 @@ async function configure(ctx, outlet, db, app) {
     if (
       !Number.isSafeInteger(id) ||
       !(await db("pos_users")
-        .where({ ...scope, id, persona: "Kitchen", active: true })
+        .where({ ...scope, id, active: true })
+        .whereIn("persona", ["Kitchen", "Kiosk"])
         .update({ active: false, updated_at: Date.now() }))
     )
       ctx.throw(404, "Unknown device");
@@ -77,7 +86,8 @@ async function configure(ctx, outlet, db, app) {
   const current =
     action === "edit" && Number.isSafeInteger(id)
       ? await db("pos_users")
-          .where({ ...scope, id, persona: "Kitchen", active: true })
+          .where({ ...scope, id, active: true })
+          .whereIn("persona", ["Kitchen", "Kiosk"])
           .first()
       : null;
   if (action === "edit" && !current) ctx.throw(404, "Unknown device");
@@ -94,9 +104,9 @@ async function configure(ctx, outlet, db, app) {
       .where({
         ...scope,
         active: true,
-        persona: "Kitchen",
         default_counter: true,
       })
+      .whereIn("persona", ["Kitchen", "Kiosk"])
       .whereNot("id", current?.id ?? -1)
       .first();
     if (previous) {
@@ -181,38 +191,48 @@ async function display(ctx) {
       if (ticket.version !== (ctx.request.body.version ?? 0))
         ctx.throw(409, "Refresh edited ticket");
       if (["Queued", "Preparing"].includes(ticket.stage)) {
-        onCommit(() => require("./notifications").changed(user.outlet_id));
-        await db("station_completions")
-          .insert({
-            ticket_id: id,
-            station_id: ticket.station_id,
-            ready_at: Date.now(),
-          })
-          .onConflict(["ticket_id", "station_id"])
-          .ignore();
-        const order = () => db("sales_tickets").where({ id });
-        if (ticket.stage === "Queued")
-          await order().update({ stage: "Preparing", updated_at: Date.now() });
-        const pending = await db("ticket_lines as l")
-          .where("l.ticket_id", id)
-          .whereNotExists(
-            db("station_completions as c")
-              .where("c.ticket_id", id)
-              .whereColumn("c.station_id", "l.station_id"),
-          )
-          .first();
-        if (!pending)
-          await order().update({ stage: "Ready", updated_at: Date.now() });
+        const where = { ticket_id: id, station_id: ticket.station_id };
+        if (!(await db("station_completions").where(where).first())) {
+          const complete = await prep.prepare(
+            db,
+            ctx,
+            tickets,
+            id,
+            ticket.station_id,
+          );
+          if (ticket.stage === "Queued")
+            await db("sales_tickets")
+              .where({ id })
+              .update({ stage: "Preparing", updated_at: Date.now() });
+          if (complete) {
+            onCommit(() => require("./notifications").changed(user.outlet_id));
+            await db("station_completions")
+              .insert({
+                ticket_id: id,
+                station_id: ticket.station_id,
+                ready_at: Date.now(),
+              })
+              .onConflict(["ticket_id", "station_id"])
+              .ignore();
+            const order = () => db("sales_tickets").where({ id });
+
+            const pending = await db("ticket_lines as l")
+              .where("l.ticket_id", id)
+              .whereNotExists(
+                db("station_completions as c")
+                  .where("c.ticket_id", id)
+                  .whereColumn("c.station_id", "l.station_id"),
+              )
+              .first();
+            if (!pending)
+              await order().update({ stage: "Ready", updated_at: Date.now() });
+          }
+        }
       }
     }
-    const rows = await tickets()
+    const rows = await prep
+      .pending(db, tickets())
       .join("kitchen_stations as s", "s.id", "l.station_id")
-      .whereIn("t.stage", ["Queued", "Preparing"])
-      .whereNotExists(
-        db("station_completions as c")
-          .whereColumn("c.station_id", "l.station_id")
-          .whereColumn("c.ticket_id", "t.id"),
-      )
       .select(
         "t.id",
         "l.station_id",
@@ -222,11 +242,15 @@ async function display(ctx) {
         "t.note",
         "t.created_at",
         "l.sold_title",
-        "l.quantity",
-      )
-      .orderBy(["t.created_at", "t.id", "l.position"]);
+        "l.dish_id",
+        "b.id as batchId",
+        "b.done",
+        "b.qty",
+        "b.placed_at",
+      );
     const orders = new Map();
-    for (const r of rows) {
+    const first = new Map();
+    for (const [rank, r] of rows.entries()) {
       const key = r.id + "-" + r.station_id;
       if (!orders.has(key))
         orders.set(key, {
@@ -239,7 +263,20 @@ async function display(ctx) {
           createdAt: new Date(r.created_at).toISOString(),
           lines: [],
         });
-      orders.get(key).lines.push({ title: r.sold_title, qty: r.quantity });
+      const group = r.station_id + "-" + r.dish_id;
+      if (!first.has(group)) first.set(group, r.batchId);
+      orders
+        .get(key)
+        .lines.push({
+          title: r.sold_title,
+          qty: r.qty - r.done,
+          dishId: r.dish_id,
+          batchId: r.batchId,
+          done: r.done,
+          next: first.get(group) === r.batchId,
+          rank,
+          placedAt: new Date(r.placed_at).toISOString(),
+        });
     }
     return {
       station: d.defaultCounter
@@ -253,4 +290,4 @@ async function display(ctx) {
     };
   });
 }
-module.exports = { install, list, configure, display };
+module.exports = { install, list, configure, display, counters };

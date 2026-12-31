@@ -6,7 +6,7 @@ Each outlet has its own menu, POS users, tickets and daily cash totals. Run the 
 
 1. Open Strapi **Content Manager → Outlets** as Super Admin. Create a name and a permanent lowercase code such as `kalyan-nagar`. This pilot supports INR and Asia/Kolkata. New outlets start with an empty menu. Select the outlet in Dishes or Restaurant Office to add products and assign stations.
 2. In **Content Manager → POS Users**, create a unique login name, typed passkey (at least 8 characters and up to 72 UTF-8 bytes), persona and outlet. Keep Active enabled. For Kitchen, select one or more Stations, or enable Default counter. Names are case sensitive. The passkey uses Strapi password hashing. This is password login, not WebAuthn.
-3. In Flutter, enter the server address, name and passkey. Use the self-service build for Kiosk and the staff build for other personas. A Kitchen login opens its display automatically. Use the sign-out icon before another employee takes over. Named sessions last 12 hours. A new sign-in requires connectivity.
+3. In Flutter, enter the server address, name and passkey. Use the regular app for all roles. Kitchen users and named Kiosk users with a station or default counter assignment open the kitchen display. Use the sign-out icon before another employee takes over. Named sessions last 12 hours. A new sign-in requires connectivity.
 4. Before changing an account, sync its pending work. Edit the account to replace a passkey or turn off Active to disable access. Changes to credentials, name, persona, outlet or Active invalidate existing logins on the next request. Counter assignments refresh without replacing keys. An offline terminal must reconnect for revocation to take effect.
 
 | Persona | POS access |
@@ -14,7 +14,7 @@ Each outlet has its own menu, POS users, tickets and daily cash totals. Run the 
 | Cashier | Take orders, advance kitchen and service stages, edit open tickets, move tables, record payments and view the outlet cash total |
 | Captain | Take orders, edit open tickets, move tables, receive station alerts, acknowledge pickup and mark ready tickets served. No cash collection or daily totals |
 | Kitchen | See and complete routed items separately for each station |
-| Kiosk | Browse the menu and place takeaway orders |
+| Kiosk | With assigned stations or Default counter, prepare kitchen tickets. Without either, browse the menu and place takeaway orders. |
 | StoreAdmin | Read-only daily sales for the assigned outlet |
 | BusinessOwner | Read-only daily sales across all outlets |
 
@@ -44,14 +44,22 @@ If the Dosa station finishes first, the captain can collect the dosas while coff
 
 ## Kitchen displays
 
-Restart Strapi with Node 22 and install the updated Flutter staff build on each kitchen device. Use HTTPS on the restaurant network. Keep the self-service kiosk build for customers.
+Restart Strapi with Node 22 and install the updated Flutter staff build on each kitchen device. Use HTTPS on the restaurant network. Rebuild the kiosk app and sign in again after changing the purpose of a Kiosk account.
 
 1. Sign in to Restaurant Office as Super Admin, select Aisir Veg and open **Stations**. In the sample menu, **Coffee, Tea & Milk** shares **Bar** with other beverages. Route that category to **Tea / Coffee**. Dosas already use **Dosa**. Use **Products** for individual exceptions. Sync outstanding offline orders first, since station changes can cause a menu conflict.
 2. Under **Assign a device**, name the main kitchen screen and select **Main counter (default)**. No station selection is required. Alternatively, edit an existing device and select the same option. Only one active main counter is allowed per outlet. Confirm a transfer to replace an existing main counter. A previous main counter with no station selections stays idle until assigned.
-3. For each secondary screen, select one or more stations, for example Dosa and Tea / Coffee. Use **Create device key** and store the key securely. Connect with the staff build, leaving Name blank for a device key. A named Kitchen user in Strapi works too. Customer Kiosk logins have no access to kitchen orders.
+3. For each secondary screen, select one or more stations, for example Dosa and Tea / Coffee. Use **Create device key** and store the key securely. Connect with the staff build, leaving Name blank for a device key. A named Kitchen user in Strapi works too. For an existing named Kiosk user, open **Strapi → Content Manager → POS Users**, choose its outlet and assign **Stations** or enable **Default counter**. Save and sign in again. An unassigned Kiosk user or legacy customer key keeps takeaway access only.
 4. Check **Station coverage**. Every station without an active secondary assignment goes to the main screen. With no secondary assignments, the main screen receives all pending items. With no main screen configured, uncovered items remain on the staff order board. A disconnected device still counts as assigned. Edit or deactivate it to redirect pending work.
-5. Test with coffee, dosa and idli. The secondary screen has separate coffee and dosa cards with the same ticket number. The main counter handles idli. **Mark ready** completes just that station and alerts captains. The ticket becomes Ready after all stations finish. Staff still control serving and settlement.
+5. Test with coffee, dosa and idli. The secondary screen has separate coffee and dosa cards with the same ticket number. The main counter handles idli. **Mark station prepared** completes that ticket at this station and alerts captains. The ticket becomes Ready after all stations finish. Staff still control serving and settlement.
 6. Changing counter assignments affects pending work on refresh. Changing the station on a product affects future orders only. Existing single-station accounts retain their keys and assignments on upgrade. Install the updated Flutter staff app before activating multi-station routing because older clients cannot select a station for a mixed ticket.
+
+### Preparing tickets in order
+
+**Tickets** shows pending dishes, quantities, kitchen notes, the ticket number and the current table. Tap **Done 1** for one portion. Use **Mark station prepared** only when all remaining dishes on that card are prepared. An earlier order for the same dish must be completed first.
+
+**By item** combines the same menu item within a station across tickets. The highlighted row and button identify the oldest waiting table. If Table 4 orders two dosas, then Table 7 orders one, the next three taps record Table 4, Table 4 and Table 7. A table move preserves the ticket's position. Items added later join at the time of the addition. For synced offline tickets the original order time is used. The kitchen cannot see an offline order until it syncs.
+
+Strapi checks the queue, ticket revision and portion count before accepting each tap. On a stale screen, check the refreshed table and quantity before continuing. A partial completion changes the ticket to Preparing and updates the staff ticket counts. The captain receives a pickup alert when the station finishes its part. All stations must finish before the ticket becomes Ready. Preparation does not change the bill.
 
 Displays refresh every three seconds. They show a stale warning on a failed refresh and retry automatically. Offline sales appear after sync if still queued or preparing. A ticket marked Ready, Served or paid at the counter leaves the kitchen queue. Multiple displays at one station share completion status.
 
@@ -171,9 +179,9 @@ flutter devices
 flutter run
 ```
 
-The regular Android and Windows apps automatically open self-service when a named **Kiosk** user signs in. Enter the exact POS user name and passkey from the selected Strapi server. A kiosk user sees the menu and can place takeaway orders. Staff tickets, payments and table controls stay hidden. A Kiosk account needs a live connection to sign in.
+The regular Android and Windows apps open self-service when an unassigned **Kiosk** user signs in. Enter the exact POS user name and passkey from the selected Strapi server. A customer can browse the menu and place takeaway orders. Staff tickets, payments and table controls stay hidden. A Kiosk account needs a live connection to sign in.
 
-For a dedicated customer terminal use the kiosk-only build. This build also accepts legacy kiosk device keys with the Name field left blank and rejects staff accounts. On Windows with Flutter desktop and the Visual Studio C++ desktop toolchain run the following commands.
+The dedicated kiosk build accepts kitchen logins, assigned Kiosk accounts, and customer Kiosk logins. For device keys leave Name blank. It rejects cashier, captain and administrative logins. On Windows with Flutter desktop and the Visual Studio C++ desktop toolchain run the following commands.
 
 ```powershell
 flutter run -d windows --dart-define=KIOSK=true
@@ -208,7 +216,7 @@ In **Tickets**, choose **Move table** or **Assign table**. Cashiers and captains
 
 Upgrade Strapi first and rebuild the cashier and kitchen apps together. Sync outstanding devices and back up SQLite before the upgrade. Rebuild the office bundle with `npm run build:office` in backend. Restart Strapi to install the new payment constraints and edit history. Older clients cannot advance a revised ticket.
 
-1. In the cashier or captain app, open **Tickets** and select **Edit ticket** on a synced Queued or Preparing ticket. Change quantities, remove items, search to add dishes, or update the kitchen note. Use **Move table** for seating changes. Edits require a live connection and stop once any station marks its part ready. Tell the kitchen if cooking already started. Saving keeps the ticket number and records the previous contents. Stale saves require a refresh.
+1. In the cashier or captain app, open **Tickets** and select **Edit ticket** on a synced Queued or Preparing ticket. Change quantities, remove items, search to add dishes, or update the kitchen note. Use **Move table** for seating changes. Edits require a live connection and stop once the first portion is prepared. Table transfers remain available until payment. Tell the kitchen if cooking already started. Saving keeps the ticket number and records the previous contents. Stale saves require a refresh.
 2. After service choose **Collect payment**, then **Cash**, **UPI** or **Card**. Verify the money was received before confirming. Digital transactions are recorded manually. Cash today excludes UPI and Card, while the paid count includes all methods.
 3. Use **Print bill** on an open ticket or expand **Recent paid bills** for the outlet's last 20 payments. Install the printer's Windows driver or Android print service, select the thermal printer and choose its roll width. The app fits the bill to the printable width up to 76 mm. Bluetooth or USB printers that only accept raw ESC/POS commands require a compatible driver or print service.
 4. On Android choose **WhatsApp PDF**. Select the recipient and confirm in WhatsApp or WhatsApp Business. On Windows choose **Share PDF** and select WhatsApp if registered in Windows Share. A pending local receipt is marked pending sync. Reprint the synced receipt for the final ticket number.

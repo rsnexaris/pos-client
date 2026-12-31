@@ -606,18 +606,23 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
             station: "Bar",
           });
           const drink = await display(tea);
-          assert.deepEqual(drink.orders[0].lines, [
-            { title: "Filter Coffee", qty: 2 },
-          ]);
+          assert.deepEqual(
+            drink.orders[0].lines.map(({ title, qty }) => ({ title, qty })),
+            [{ title: "Filter Coffee", qty: 2 }],
+          );
           assert.equal(drink.orders[0].seat, "Table 7");
           assert.equal(drink.orders[0].note, mixed.note);
           assert.equal(drink.cash, undefined);
           await display(tea, { id: saved.id }, 404);
           await display(tea, done);
           assert.deepEqual((await display(tea, done)).orders, []);
-          assert.deepEqual((await display(griddle)).orders[0].lines, [
-            { title: "Benne Dosa", qty: 1 },
-          ]);
+          assert.deepEqual(
+            (await display(griddle)).orders[0].lines.map(({ title, qty }) => ({
+              title,
+              qty,
+            })),
+            [{ title: "Benne Dosa", qty: 1 }],
+          );
           const getStage = async () =>
             (await call(200, null, "", "veg")).orders.find(
               (o) => o.id === ticket.id,
@@ -879,7 +884,7 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
   );
   await t.test(
     "named accounts, outlet creation, permissions, station alerts and revocation",
-    async () => {
+    async (t) => {
       const outlets = app.documents("api::outlet.outlet");
       const accounts = app.documents("api::pos-user.pos-user");
       const shop = await outlets.create({
@@ -1080,6 +1085,111 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
       assert.equal((await pending(token))[0].station, "Bar");
       await call(200, { stage: "Ready", version: 2 }, path, token);
       assert.deepEqual(await pending(token), []);
+      await t.test(
+        "assigned kiosk prepares one portion FIFO across tables, edits and transfers",
+        async () => {
+          const account = await create("Hot plate", "Kiosk", vegOutlet, {
+            stations: { connect: [{ documentId: kitchen.documentId }] },
+          });
+          const auth = await call(
+            200,
+            { name: account.name, passkey },
+            "/login",
+            "",
+          );
+          assert.equal(auth.kitchenDisplay, true);
+          const device = auth.token;
+          await call(401, null, "/station", await login("Self"));
+          await call(401, null, "/station", "veg-guest");
+          await call(401, null, "", device);
+          const show = async (body = null, status = 200, key = device) =>
+            call(status, body, "/station", key);
+          const dish = line(veg.menu, "Benne Dosa", 1);
+          const place = async (seat, qty) =>
+            (
+              await call(
+                200,
+                {
+                  key: randomBytes(16).toString("hex"),
+                  seat,
+                  items: [{ ...dish, qty }],
+                },
+                "",
+                cashier,
+              )
+            ).id;
+          const a = await place("Table 4", 2),
+            b = await place("Table 7", 1);
+          const get = async (id) =>
+            (await read(cashier)).orders.find((o) => o.id === id);
+          const entry = async (id) =>
+            (await show()).orders.find((o) => o.id === id);
+          const tap = async (id) => {
+            const { version, stationId, lines } = await entry(id);
+            const { batchId, done } = lines[0];
+            return { id, version, stationId, batchId, done };
+          };
+          const original = await get(a);
+          await call(
+            200,
+            {
+              seat: original.seat,
+              items: [{ ...dish, qty: 3 }],
+              version: 0,
+              stage: "Queued",
+              documentId: original.documentId,
+            },
+            "/" + a + "/edit",
+            cashier,
+          );
+          assert.equal((await entry(a)).lines.length, 2);
+          assert.equal((await entry(b)).lines[0].next, false);
+          await show(await tap(b), 409);
+          await show({ id: b }, 409);
+          const first = await tap(a);
+          await show(first);
+          await show(first, 409, cook);
+          assert.equal((await entry(a)).lines[0].qty, 1);
+          assert.equal((await get(a)).total, dish.price * 3);
+          assert.equal((await get(a)).stage, "Preparing");
+          assert.equal((await get(a)).lines[0].prepared, 1);
+          assert.equal((await get(a)).editable, false);
+          assert.equal(
+            (await read(token)).alerts.some((n) => n.ticket === a),
+            false,
+          );
+          const stale = await tap(a);
+          await call(
+            200,
+            { seat: "Table 9", version: 1, documentId: original.documentId },
+            "/" + a + "/table",
+            token,
+          );
+          await show(stale, 409);
+          assert.equal((await entry(a)).seat, "Table 9");
+          await show(await tap(a));
+          assert.equal((await entry(a)).lines[0].next, false);
+          assert.equal((await entry(b)).lines[0].next, true);
+          await show(await tap(a), 409);
+          await call(409, { stage: "Preparing", version: 2 }, "/" + a, cashier);
+          await show(await tap(b));
+          assert.equal((await get(b)).stage, "Ready");
+          assert.equal((await get(a)).stage, "Preparing");
+          await show(await tap(a));
+          assert.equal((await get(a)).stage, "Ready");
+          assert.equal(await entry(a), undefined);
+          const alerts = (await read(token)).alerts.filter(
+            (n) => n.ticket === a || n.ticket === b,
+          );
+          assert.deepEqual(
+            alerts.map((n) => [n.seat, n.items[0].qty]),
+            [
+              ["Table 7", 1],
+              ["Table 9", 3],
+            ],
+          );
+        },
+      );
       await accounts.update({
         documentId: captain.documentId,
         data: { persona: "Cashier" },

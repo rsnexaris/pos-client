@@ -150,5 +150,12 @@ Update this file in the same change as each implementation. Check a task after v
 
 ## Kiosk sign-in
 
-- [x] Route named Kiosk logins to self-service in the regular Flutter app. Keep dedicated kiosk builds locked to kiosk credentials.
+- [x] Route unassigned Kiosk users to self-service and assigned kitchen kiosks to the station display. Keep cashiers, captains and admins out of the dedicated kiosk build.
 - [x] Test logins and takeaway orders on both Flutter configurations and reject cashier logins on dedicated kiosks.
+
+## Kitchen ticket preparation
+
+- [x] Show ticket and grouped item views for station-assigned Kiosk and Kitchen accounts.
+- [x] Persist one-portion completions and enforce oldest outstanding portions first per outlet, station and menu item.
+- [x] Check stale taps, separate displays, table transfers, later additions, staff progress and station pickup notifications.
+- [ ] Verify touch workflow and counter assignments on the outlet devices.

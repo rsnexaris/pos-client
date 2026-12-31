@@ -47,8 +47,10 @@ async function tickets(db, outletId, paid) {
         .orderBy("p.id", "desc")
     : unpaid(db, outletId).select(
         version(db),
+        db.raw(`CASE WHEN EXISTS(SELECT 1 FROM station_completions c WHERE c.ticket_id=t.id AND c.station_id=l.station_id)
+          THEN l.quantity ELSE (SELECT SUM(b.done) FROM prep_batches b WHERE b.ticket_id=t.id AND b.dish_id=l.dish_id) END as prepared`),
         db.raw(
-          "EXISTS(SELECT 1 FROM station_completions c WHERE c.ticket_id=t.id) as completed",
+          "(EXISTS(SELECT 1 FROM station_completions c WHERE c.ticket_id=t.id) OR EXISTS(SELECT 1 FROM prep_batches b WHERE b.ticket_id=t.id AND b.done>0)) as completed",
         ),
       );
   const rows = await query
@@ -97,6 +99,7 @@ async function tickets(db, outletId, paid) {
       title: row.sold_title,
       station: row.name,
       qty: row.quantity,
+      ...(row.prepared ? { prepared: row.prepared } : {}),
       price: row.unit_price,
     });
     order.total += row.quantity * row.unit_price;
@@ -166,6 +169,10 @@ async function submit(app, ctx, outletId, source, fingerprint, editId) {
               (ticket.table_number
                 ? "Table " + ticket.table_number
                 : "Takeaway")) ||
+          (await trx("prep_batches")
+            .where({ ticket_id: editId })
+            .where("done", ">", 0)
+            .first()) ||
           (await trx("station_completions")
             .where({ ticket_id: editId })
             .first())
@@ -236,6 +243,13 @@ async function submit(app, ctx, outletId, source, fingerprint, editId) {
           await query(app, "ticket-line").create({
             data: { ...line, ticket: editId },
           });
+        await require("./preparation").schedule(
+          trx,
+          editId,
+          lines,
+          Date.now(),
+          true,
+        );
         await trx("ticket_edits").where(scope).update({ active: 0 });
         return { id: editId, total, version: scope.version };
       }
@@ -255,6 +269,12 @@ async function submit(app, ctx, outletId, source, fingerprint, editId) {
         await query(app, "ticket-line").create({
           data: { ...line, ticket: id },
         });
+      await require("./preparation").schedule(
+        trx,
+        id,
+        lines,
+        ctx.recordedAt?.getTime() ?? Date.now(),
+      );
       return { id, total };
     });
   } catch (error) {
@@ -287,6 +307,29 @@ async function advance(app, ctx, outletId, id, stage, next, amount, method) {
         },
       });
     } else {
+      if (next === "Ready") {
+        // The counter's whole-ticket shortcut must not skip a waiting table.
+        const prep = require("./preparation");
+        const queue = () =>
+          trx("sales_tickets as t")
+            .join("ticket_lines as l", "l.ticket_id", "t.id")
+            .where("t.outlet_id", outletId);
+        const stations = await prep
+          .pending(trx, queue())
+          .where("t.id", id)
+          .distinct("l.station_id");
+        const displays = await require("./stations").counters(app, outletId);
+        for (const { station_id } of stations) {
+          // Outlets without a display can still reconcile manual offline service.
+          if (
+            displays.some(
+              (d) =>
+                d.defaultCounter || d.stations.some((s) => s.id === station_id),
+            )
+          )
+            await prep.prepare(trx, ctx, queue, id, station_id, false);
+        }
+      }
       const changed = await trx("sales_tickets")
         .where({ id, outlet_id: outletId, stage })
         .update({ stage: next, updated_at: Date.now() });

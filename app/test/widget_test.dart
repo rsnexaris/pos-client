@@ -13,6 +13,103 @@ import 'package:restaurant_pos/main.dart';
 import 'package:restaurant_pos/connect.dart';
 
 void main() {
+  testWidgets(
+    'Assigned kiosk groups dishes and prepares the earliest table first',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      int prepared = 0;
+      await runWithClient(
+        () async {
+          await tester.pumpWidget(
+            Connect(
+              true,
+              (_, _) => throw StateError('Expected kitchen display'),
+            ),
+          );
+          await tester.enterText(
+            find.byType(EditableText).at(1),
+            'Kitchen screen',
+          );
+          await tester.enterText(find.byType(EditableText).last, 'demo-key');
+          Future<void> tap(String label) async {
+            await tester.tap(find.text(label));
+            await tester.pumpAndSettle();
+          }
+
+          await tap('Connect');
+          expect(find.text('Tickets'), findsOneWidget);
+          expect(find.text('2 × Masala dosa'), findsOneWidget);
+          expect(find.text('Self service'), findsNothing);
+          await tap('By item');
+          expect(find.text('Dosa · 3 remaining'), findsOneWidget);
+          expect(find.text('Order note · No butter'), findsOneWidget);
+          expect(find.text('Done 1 · Table 7 · #21'), findsNothing);
+          await tap('Done 1 · Table 4 · #20');
+          expect(find.text('Dosa · 2 remaining'), findsOneWidget);
+          await tap('Done 1 · Table 4 · #20');
+          expect(find.text('Dosa · 1 remaining'), findsOneWidget);
+          await tap('Done 1 · Table 7 · #21');
+          expect(find.text('All caught up'), findsOneWidget);
+          expect(prepared, 3);
+          await tester.pumpWidget(const SizedBox());
+        },
+        () => MockClient((req) async {
+          if (req.url.path.endsWith('/login')) {
+            return Response(
+              '{"persona":"Kiosk","kitchenDisplay":true,"token":"pos_test"}',
+              200,
+            );
+          }
+          expect(req.url.path, '/api/pos/station');
+          if (req.method == 'POST') {
+            final first = prepared < 2;
+            expect(jsonDecode(req.body), {
+              'id': first ? 20 : 21,
+              'stationId': 9,
+              'version': 0,
+              'batchId': first ? 11 : 12,
+              'done': first ? prepared : 0,
+            });
+            prepared++;
+          }
+          return Response(
+            jsonEncode({
+              'station': 'Dosa',
+              'outlet': 'Veg',
+              'device': 'Kitchen screen',
+              'orders': [
+                for (final first in [true, false])
+                  if (prepared < (first ? 2 : 3))
+                    {
+                      'id': first ? 20 : 21,
+                      'stationId': 9,
+                      'station': 'Dosa',
+                      'version': 0,
+                      'seat': first ? 'Table 4' : 'Table 7',
+                      'note': first ? 'No butter' : '',
+                      'createdAt': DateTime.now().toIso8601String(),
+                      'lines': [
+                        {
+                          'title': 'Masala dosa',
+                          'dishId': 3,
+                          'rank': first ? 0 : 1,
+                          'batchId': first ? 11 : 12,
+                          'next': first || prepared == 2,
+                          'done': first ? prepared : 0,
+                          'qty': first ? 2 - prepared : 1,
+                        },
+                      ],
+                    },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+    },
+  );
   for (final dedicated in [false, true]) {
     testWidgets('Kiosk credentials open self-service (dedicated=$dedicated)', (
       tester,

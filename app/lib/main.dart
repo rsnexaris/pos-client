@@ -1061,7 +1061,9 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
                     ),
                   const Divider(),
                   for (final l in o['lines'])
-                    Text("${l['qty']} × ${l['title']}   ·   ${l['station']}"),
+                    Text(
+                      "${l['qty']} × ${l['title']}   ·   ${l['station']}${l['prepared'] == null ? '' : ' · ${l['prepared']}/${l['qty']} prepared'}",
+                    ),
                   if ((o['note'] ?? '') != '')
                     Text(
                       o['note'],
