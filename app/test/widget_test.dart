@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart';
 import 'package:http/testing.dart';
 import 'package:restaurant_pos/api.dart';
+import 'package:restaurant_pos/tables.dart';
 import 'package:restaurant_pos/main.dart';
 import 'package:restaurant_pos/connect.dart';
 
@@ -655,6 +656,65 @@ void main() {
       );
     }, variant: TargetPlatformVariant.only(platform));
   }
+  testWidgets('Table tiles grow for larger text and three-digit numbers', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    String? choice;
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(1.4)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                choice = await pickTable(
+                  context,
+                  [
+                    {
+                      'number': 999,
+                      'seats': 12,
+                      'area': 'Hall',
+                      'row': 1,
+                      'column': 1,
+                    },
+                    {
+                      'number': 2,
+                      'seats': 4,
+                      'area': 'Hall',
+                      'row': 1,
+                      'column': 2,
+                    },
+                  ],
+                  [
+                    {'id': 3, 'seat': 'Table 999'},
+                  ],
+                  '',
+                );
+              },
+              child: const Text('Choose'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Choose'));
+    await tester.pumpAndSettle();
+    expect(find.text('12 seats'), findsOneWidget);
+    expect(find.text('1 open'), findsOneWidget);
+    await tester.tap(find.text('Table 999'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use Table 999'));
+    await tester.pumpAndSettle();
+    expect(choice, '999');
+  });
+
   testWidgets('Phone sends the table selected before ordering', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;

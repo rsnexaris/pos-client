@@ -149,9 +149,13 @@ class _TableTile extends StatelessWidget {
   final int open;
   final VoidCallback select;
   @override
-  Widget build(BuildContext context) => SizedBox(
-    width: 116,
-    height: 90,
+  Widget build(BuildContext context) => ConstrainedBox(
+    // Preserve grid columns while allowing wrapped labels to grow the row.
+    constraints: const BoxConstraints(
+      minWidth: 116,
+      maxWidth: 116,
+      minHeight: 90,
+    ),
     child: Padding(
       padding: const EdgeInsets.all(4),
       child: TextButton(
