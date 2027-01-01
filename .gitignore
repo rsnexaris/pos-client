@@ -6,3 +6,5 @@ build/
 .vscode/*
 !.vscode/settings.json
 **/local.properties
+
+/dist/*-Setup.exe

@@ -147,6 +147,29 @@ GROUP BY t.id, o.name, t.table_number, t.stage, p.amount, p.paid_at
 ORDER BY t.id DESC;
 ```
 
+## Single Windows installer
+
+On the Windows build machine, use the Flutter and Visual Studio C++ tools that already run this project. Install Inno Setup 6.3 or newer once. In PowerShell run:
+
+```powershell
+winget install --id JRSoftware.InnoSetup --exact
+```
+
+Extract the entire Windows source bundle or use the repository root. Double-click **build-installer.cmd**. For automation run the underlying script instead:
+
+```powershell
+.\tools\windows-release.ps1 -Installer
+```
+
+The script restores the locked Flutter dependencies, runs tests, compiles the release app and builds one setup file in `dist`. For version 1.1.0+2 on x64 the file is `Restaurant-POS-1.1.0.2-Windows-x64-Setup.exe`. Transfer just the setup EXE. The script also prints its SHA-256 checksum. A failed build leaves the previous setup file in place.
+
+- Use an x64 builder for Windows 10/11 x64 terminals. An ARM64 Flutter build produces a separate native ARM64 installer. There is no 32-bit build.
+- Setup includes the Flutter engine, assets, compiled app, plugin DLLs and release Visual C++ runtime DLLs. A normal installation runs per user under Local AppData, creates a Start menu entry and offers a desktop shortcut. Run a newer setup to update. Remove it through Installed apps.
+- Setup can run offline. The app connects to `https://billing.dataphion.com` for login and synchronisation. Strapi, credentials, the restaurant database and hardware drivers stay outside this package.
+- The installer is unsigned. Test it on a clean Windows PC, including launch, login, upgrade and uninstall, before distribution. Rebuild after Visual C++ runtime updates to distribute the updated app-local DLLs.
+- For custom tool locations, pass `-InnoCompiler` with the full path to `ISCC.exe` or `-RuntimeDirectory` with the matching Visual Studio release `VC\Redist\MSVC\<version>\x64\Microsoft.VC143.CRT` directory. Use only redistributable files from the matching Visual Studio installation.
+- The original `tools/windows-release.ps1` command without `-Installer` still produces a portable ZIP.
+
 ## Build Windows terminals from macOS
 
 Flutter compiles the Windows desktop runner on Windows. The Mac launcher stages the Windows application, Dart code, tests, lockfile and build scripts. It excludes Strapi, databases, device secrets, Android signing files and local build outputs. One staff executable opens either the cashier or kitchen screen based on login.

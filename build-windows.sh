@@ -13,8 +13,8 @@ cp app/windows/CMakeLists.txt "$src/app/windows/"
 cp app/windows/flutter/{CMakeLists.txt,generated_plugin_registrant.cc,generated_plugin_registrant.h,generated_plugins.cmake} "$src/app/windows/flutter/"
 cp app/windows/runner/{CMakeLists.txt,*.cpp,*.h,*.rc,*.manifest} "$src/app/windows/runner/"
 cp app/windows/runner/resources/*.ico "$src/app/windows/runner/resources/"
-cp build-windows.sh "$src/"
-cp tools/windows-release.ps1 "$src/tools/"
+cp build-windows.sh build-installer.cmd "$src/"
+cp tools/{windows-release.ps1,windows-installer.iss} "$src/tools/"
 cp .github/workflows/windows.yml "$src/.github/workflows/"
 cd "$src"
 if [[ -n "$(find . -type l -print)" ]]; then echo 'Remove symbolic links before staging.' >&2; exit 1; fi
@@ -23,10 +23,10 @@ if [[ -n "$(find app/lib app/test -type f ! -name '*.dart' ! -name '.DS_Store' -
 fi
 find . -name .DS_Store -delete
 if [[ $# -eq 0 || "$1" == --local ]]; then
-  COPYFILE_DISABLE=1 zip -q -r "$stage/source.zip" app tools .github build-windows.sh
+  COPYFILE_DISABLE=1 zip -q -r "$stage/source.zip" app tools .github build-windows.sh build-installer.cmd
   mv "$stage/source.zip" "$root/dist/Windows-build-source.zip"
   echo "Windows VM source package: $root/dist/Windows-build-source.zip"
-  echo 'Extract in Windows, then run tools/windows-release.ps1 in PowerShell.'
+  echo 'Extract on Windows. Install Inno Setup 6.3+ and double-click build-installer.cmd to create the standalone installer.'
   exit 0
 fi
 if [[ $# -ne 2 || ! "$2" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$ || ( "$1" != --private && "$1" != --create-private ) ]]; then
@@ -42,7 +42,7 @@ fi
 branch="windows-build/$(date -u +%Y%m%d-%H%M%S)-$$"
 git init -q
 git checkout -q -b "$branch"
-git add -- app tools .github
+git add -- app tools .github build-installer.cmd
 git -c user.name='Restaurant POS' -c user.email='build@localhost' commit -qm "Build Windows cashier and kitchen terminals $branch"
 sha=$(git rev-parse HEAD)
 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push "https://github.com/$repo.git" "HEAD:refs/heads/$branch"

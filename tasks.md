@@ -159,3 +159,9 @@ Update this file in the same change as each implementation. Check a task after v
 - [x] Persist one-portion completions and enforce oldest outstanding portions first per outlet, station and menu item.
 - [x] Check stale taps, separate displays, table transfers, later additions, staff progress and station pickup notifications.
 - [ ] Verify touch workflow and counter assignments on the outlet devices.
+
+## Windows installer
+
+- [x] Stage a Windows launcher and Inno Setup definition with the Flutter source bundle.
+- [x] Package Flutter release files and architecture-specific Visual C++ runtime DLLs into one per-user installer with shortcuts and uninstall support.
+- [ ] Compile on Windows and verify installation, launch, upgrade and removal on a clean target PC.
