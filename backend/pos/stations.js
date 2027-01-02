@@ -163,6 +163,7 @@ async function display(ctx) {
     );
     const tickets = () => {
       const q = db("sales_tickets as t")
+        .whereNotIn("t.id", db("ticket_voids").select("ticket_id"))
         .join("ticket_lines as l", "l.ticket_id", "t.id")
         .where("t.outlet_id", user.outlet_id);
       return d.defaultCounter
@@ -206,26 +207,7 @@ async function display(ctx) {
               .update({ stage: "Preparing", updated_at: Date.now() });
           if (complete) {
             onCommit(() => require("./notifications").changed(user.outlet_id));
-            await db("station_completions")
-              .insert({
-                ticket_id: id,
-                station_id: ticket.station_id,
-                ready_at: Date.now(),
-              })
-              .onConflict(["ticket_id", "station_id"])
-              .ignore();
-            const order = () => db("sales_tickets").where({ id });
-
-            const pending = await db("ticket_lines as l")
-              .where("l.ticket_id", id)
-              .whereNotExists(
-                db("station_completions as c")
-                  .where("c.ticket_id", id)
-                  .whereColumn("c.station_id", "l.station_id"),
-              )
-              .first();
-            if (!pending)
-              await order().update({ stage: "Ready", updated_at: Date.now() });
+            await prep.reconcile(db, id);
           }
         }
       }
@@ -265,18 +247,16 @@ async function display(ctx) {
         });
       const group = r.station_id + "-" + r.dish_id;
       if (!first.has(group)) first.set(group, r.batchId);
-      orders
-        .get(key)
-        .lines.push({
-          title: r.sold_title,
-          qty: r.qty - r.done,
-          dishId: r.dish_id,
-          batchId: r.batchId,
-          done: r.done,
-          next: first.get(group) === r.batchId,
-          rank,
-          placedAt: new Date(r.placed_at).toISOString(),
-        });
+      orders.get(key).lines.push({
+        title: r.sold_title,
+        qty: r.qty - r.done,
+        dishId: r.dish_id,
+        batchId: r.batchId,
+        done: r.done,
+        next: first.get(group) === r.batchId,
+        rank,
+        placedAt: new Date(r.placed_at).toISOString(),
+      });
     }
     return {
       station: d.defaultCounter

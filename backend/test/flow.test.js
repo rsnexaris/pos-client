@@ -630,7 +630,12 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
           assert.equal(await getStage(), "Preparing");
           await call(
             409,
-            { ...edit, version: 1, stage: "Preparing" },
+            {
+              ...edit,
+              items: [mixed.items[1]],
+              version: 1,
+              stage: "Preparing",
+            },
             path,
             "veg",
           );
@@ -1153,7 +1158,7 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
           assert.equal((await get(a)).total, dish.price * 3);
           assert.equal((await get(a)).stage, "Preparing");
           assert.equal((await get(a)).lines[0].prepared, 1);
-          assert.equal((await get(a)).editable, false);
+          assert.equal((await get(a)).editable, true);
           assert.equal(
             (await read(token)).alerts.some((n) => n.ticket === a),
             false,
@@ -1188,6 +1193,126 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
               ["Table 9", 3],
             ],
           );
+
+          const amend = async (
+            id,
+            items,
+            status = 200,
+            cancelUnavailable = false,
+          ) => {
+            const { stage, seat, documentId, version } = await get(id);
+            return call(
+              status,
+              { stage, seat, documentId, version, items, cancelUnavailable },
+              "/" + id + "/edit",
+              token,
+            );
+          };
+          const c = await place("Table 4", 3);
+          const coffee = line(veg.menu, "Filter Coffee", 1);
+          await show(await tap(c));
+          await amend(c, [coffee], 409);
+          await amend(c, [], 409, true);
+          const revised = await amend(c, [dish, coffee]);
+          assert.equal(revised.total, dish.price + coffee.price);
+          assert.equal(await entry(c), undefined);
+          assert.equal((await get(c)).stage, "Preparing");
+          assert.equal((await get(c)).lines[0].stationReady, true);
+
+          await amend(c, [dish]);
+          assert.equal((await get(c)).stage, "Ready");
+          assert.equal((await get(c)).total, dish.price);
+          assert.equal(
+            (await read(token)).alerts.filter((n) => n.ticket === c).length,
+            1,
+          );
+          const rounds = async () =>
+            (await read(token)).alerts.filter((n) => n.ticket === c);
+          const [firstPickup] = await rounds();
+          await amend(c, [{ ...dish, qty: 3 }]);
+          assert.equal((await entry(c)).lines[0].qty, 2);
+          assert.equal((await get(c)).lines[0].prepared, 1);
+          await show({ id: c, version: (await get(c)).version });
+          assert.deepEqual(
+            (await rounds()).map((n) => n.items[0].qty),
+            [1, 2],
+          );
+          await call(200, firstPickup, "/pickup", token);
+          await call(409, firstPickup, "/pickup", token);
+          assert.equal((await rounds())[0].items[0].qty, 2);
+          await call(
+            200,
+            { stage: "Ready", version: (await get(c)).version },
+            "/" + c,
+            token,
+          );
+          await amend(c, [coffee], 409);
+          await amend(c, [{ ...dish, qty: 3 }, coffee]);
+          assert.equal((await get(c)).stage, "Preparing");
+          assert.equal((await get(c)).total, dish.price * 3 + coffee.price);
+          assert.equal(await entry(c), undefined);
+          assert.deepEqual(await rounds(), []);
+          await call(
+            200,
+            { stage: "Preparing", version: (await get(c)).version },
+            "/" + c,
+            cashier,
+          );
+          assert.deepEqual(
+            (await rounds()).map((n) => n.station),
+            ["Bar"],
+          );
+          await call(
+            200,
+            { stage: "Ready", version: (await get(c)).version },
+            "/" + c,
+            token,
+          );
+          await amend(c, [{ ...dish, qty: 4 }, coffee]);
+          assert.equal((await entry(c)).lines[0].qty, 1);
+          await show(await tap(c));
+          assert.deepEqual(
+            (await rounds()).map((n) => n.items),
+            [[{ qty: 1, title: "Benne Dosa" }]],
+          );
+          const bill = await get(c);
+          assert.equal(bill.total, 4 * dish.price + coffee.price);
+          await call(
+            200,
+            { stage: "Ready", version: bill.version },
+            "/" + c,
+            token,
+          );
+          await call(
+            200,
+            {
+              stage: "Served",
+              method: "UPI",
+              amount: bill.total,
+              version: bill.version,
+            },
+            "/" + c,
+            cashier,
+          );
+          assert.equal(await get(c), undefined);
+          await call(
+            409,
+            {
+              stage: "Served",
+              seat: bill.seat,
+              documentId: bill.documentId,
+              version: bill.version,
+              items: [{ ...dish, qty: 5 }, coffee],
+            },
+            "/" + c + "/edit",
+            token,
+          );
+          const d = await place("Table 7", 1);
+          await amend(d, [], 400);
+          assert.equal((await amend(d, [], 200, true)).cancelled, true);
+          assert.equal(await get(d), undefined);
+          assert.equal(await entry(d), undefined);
+          await call(409, { stage: "Queued", version: 1 }, "/" + d, cashier);
         },
       );
       await accounts.update({

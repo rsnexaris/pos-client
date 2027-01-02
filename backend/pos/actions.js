@@ -72,7 +72,8 @@ module.exports = {
       typeof note !== "string" ||
       note.length > 180 ||
       !Array.isArray(items) ||
-      !items.length ||
+      (!items.length &&
+        !(editId && ctx.request.body.cancelUnavailable === true)) ||
       items.length > 50
     )
       ctx.throw(400, "Check order details");

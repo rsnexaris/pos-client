@@ -46,6 +46,7 @@ function pending(db, query) {
     .join("prep_batches as b", function () {
       this.on("b.ticket_id", "t.id").andOn("b.dish_id", "l.dish_id");
     })
+    .whereNotIn("t.id", db("ticket_voids").select("ticket_id"))
     .whereIn("t.stage", ["Queued", "Preparing"])
     .whereColumn("b.done", "<", "b.qty")
     .whereNotExists(
@@ -97,4 +98,29 @@ async function prepare(db, ctx, tickets, id, stationId, allowPortion = true) {
   );
 }
 
-module.exports = { install, schedule, pending, prepare };
+// Removing the last outstanding portion can finish a station or the ticket.
+async function reconcile(db, id) {
+  const now = Date.now();
+  await db.raw(
+    `INSERT OR IGNORE INTO station_completions(ticket_id,station_id,ready_at)
+    SELECT l.ticket_id,l.station_id,? FROM ticket_lines l
+    LEFT JOIN prep_batches b ON b.ticket_id=l.ticket_id AND b.dish_id=l.dish_id
+    WHERE l.ticket_id=? GROUP BY l.ticket_id,l.station_id
+    HAVING SUM(CASE WHEN b.id IS NULL OR b.done<b.qty THEN 1 ELSE 0 END)=0`,
+    [now, id],
+  );
+  await require("./pickups").capture(db, id);
+  const pending = await db("ticket_lines as l")
+    .where("l.ticket_id", id)
+    .whereNotExists(
+      db("station_completions as c")
+        .where("c.ticket_id", id)
+        .whereColumn("c.station_id", "l.station_id"),
+    )
+    .first();
+  if (!pending)
+    await db("sales_tickets")
+      .where({ id, stage: "Preparing" })
+      .update({ stage: "Ready", updated_at: now });
+}
+module.exports = { reconcile, install, schedule, pending, prepare };

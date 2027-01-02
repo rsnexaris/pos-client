@@ -14,6 +14,164 @@ import 'package:restaurant_pos/main.dart';
 import 'package:restaurant_pos/connect.dart';
 
 void main() {
+  testWidgets('Add new dishes and repeat a served dish on one bill', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const dosa = {
+      'id': 2,
+      'price': 2500,
+      'title': 'Dosa',
+      'station': 'Griddle',
+      'category': 'Breakfast',
+    };
+    const coffee = {
+      'id': 3,
+      'price': 1500,
+      'title': 'Coffee',
+      'station': 'Bar',
+      'category': 'Drinks',
+    };
+    Json? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                result = await showDialog<Json>(
+                  context: context,
+                  builder: (_) => TicketEditor(
+                    {
+                      'id': 7,
+                      'stage': 'Served',
+                      'seat': 'Table 4',
+                      'version': 1,
+                      'documentId': 't',
+                      'lines': [
+                        {
+                          ...dosa,
+                          'qty': 1,
+                          'prepared': 1,
+                          'stationReady': true,
+                        },
+                      ],
+                    },
+                    [dosa, coffee],
+                  ),
+                );
+              },
+              child: const Text('Edit'),
+            ),
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Edit'));
+    await tap(find.text('Add items'));
+    expect(tester.getSize(find.byType(Scaffold).last), const Size(360, 740));
+    await tap(find.widgetWithText(ChoiceChip, 'Breakfast'));
+    expect(find.byTooltip('Add Coffee'), findsNothing);
+    await tap(find.byTooltip('Add Dosa'));
+    await tap(find.widgetWithText(ChoiceChip, 'Drinks'));
+    expect(find.byTooltip('Add Dosa'), findsNothing);
+    await tap(find.byTooltip('Add Coffee'));
+    await tap(find.byTooltip('Remove Coffee'));
+    expect(find.text('Add to ticket (1)'), findsOneWidget);
+    await tap(find.widgetWithText(ChoiceChip, 'All'));
+    await tester.enterText(find.byType(TextField).last, 'coff');
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Add Dosa'), findsNothing);
+    await tap(find.byTooltip('Add Coffee'));
+    await tap(find.byTooltip('Add Coffee'));
+    await tap(find.text('Add to ticket (3)'));
+    expect(find.textContaining('1 prepared'), findsOneWidget);
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpAndSettle();
+    await tap(find.text('Add items'));
+    expect(tester.getSize(find.byType(Scaffold).last), const Size(1280, 800));
+    await tap(find.byTooltip('Add Dosa'));
+    await tap(find.byType(CloseButton));
+    await tap(find.text('Save changes'));
+    expect(result!['stage'], 'Served');
+    expect(result!['items'].map((d) => [d['id'], d['qty']]), [
+      [2, 2],
+      [3, 2],
+    ]);
+  });
+  for (final prepared in [0, 1]) {
+    testWidgets('Unavailable portions with $prepared prepared', (tester) async {
+      tester.view.physicalSize = const Size(360, 740);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      Json? result;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  result = await showDialog<Json>(
+                    context: context,
+                    builder: (_) => TicketEditor({
+                      'id': 7,
+                      'stage': 'Preparing',
+                      'seat': 'Table 4',
+                      'version': 1,
+                      'documentId': 't',
+                      'lines': [
+                        {
+                          'id': 2,
+                          'qty': 3,
+                          'price': 2500,
+                          'title': 'Dosa',
+                          'station': 'Griddle',
+                          if (prepared > 0) 'prepared': prepared,
+                        },
+                      ],
+                    }, []),
+                  );
+                },
+                child: const Text('Edit'),
+              ),
+            ),
+          ),
+        ),
+      );
+      Future<void> tap(String label) async {
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
+
+      await tap('Edit');
+      await tap('Unavailable · Remove ${3 - prepared}');
+      if (prepared == 0) {
+        await tap('Cancel ticket');
+        await tap('Keep editing');
+        expect(result, isNull);
+        await tap('Cancel ticket');
+        await tap('Confirm cancellation');
+        expect(result!['cancelUnavailable'], true);
+        expect(result!['items'], isEmpty);
+      } else {
+        expect(find.textContaining('1 prepared'), findsOneWidget);
+        await tester.tap(find.byTooltip('Remove one'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('1 prepared'), findsOneWidget);
+        await tap('Save changes');
+        expect(result!['items'].single['qty'], 1);
+      }
+    });
+  }
   testWidgets(
     'Assigned kiosk groups dishes and prepares the earliest table first',
     (tester) async {

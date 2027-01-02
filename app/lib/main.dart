@@ -12,6 +12,7 @@ import 'connect.dart';
 import 'offline.dart';
 import 'tables.dart';
 import 'billing.dart';
+import 'catalog.dart' show DishCatalog;
 
 const kioskMode = bool.fromEnvironment('KIOSK');
 const ink = Color(0xff103d37), paper = Color(0xfff6f5ef);
@@ -160,6 +161,7 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
       await widget.api.call({
         'ticket': notice['ticket'],
         'stationId': notice['stationId'],
+        if (notice['roundId'] != null) 'roundId': notice['roundId'],
       }, '/pickup');
     } catch (e) {
       if (mounted) {
@@ -503,7 +505,11 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
     });
     try {
       await widget.api.call(body, "/${order['id']}/edit");
-      if (mounted) message("Ticket #${order['id']} updated");
+      if (mounted) {
+        message(
+          "Ticket #${order['id']} ${body['cancelUnavailable'] == true ? 'cancelled' : 'updated'}",
+        );
+      }
     } catch (e) {
       if (mounted) {
         message(
@@ -701,115 +707,16 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
     );
   }
 
-  Widget catalog() {
-    final categories = {'All', ...menu.map((d) => d['category'] as String)};
-    final visible = menu
-        .where(
-          (d) =>
-              (category == 'All' || category == d['category']) &&
-              d['title'].toString().toLowerCase().contains(
-                search.text.toLowerCase().trim(),
-              ),
-        )
-        .toList();
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: Column(
-        children: [
-          if (!widget.kiosk)
-            Align(alignment: Alignment.centerLeft, child: tableButton()),
-          TextField(
-            controller: search,
-            onChanged: (_) => setState(() {}),
-            decoration: const InputDecoration(
-              prefixIcon: Icon(Icons.search),
-              hintText: 'Search dishes',
-              filled: true,
-              fillColor: Colors.white,
-              border: OutlineInputBorder(),
-            ),
-          ),
-          SizedBox(
-            height: 64,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: [
-                for (final c in categories)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(c),
-                      selected: c == category,
-                      onSelected: (_) => setState(() => category = c),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          if (loaded && visible.isEmpty) const Text('No matching dishes'),
-          Expanded(
-            child: GridView.builder(
-              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: 240,
-                mainAxisExtent: 150,
-                crossAxisSpacing: 10,
-                mainAxisSpacing: 10,
-              ),
-              itemCount: visible.length,
-              itemBuilder: (ctx, i) {
-                final d = visible[i], qty = basket[d['id']]?['qty'];
-                return Material(
-                  color: qty == null ? Colors.white : const Color(0xffd5eee2),
-                  borderRadius: BorderRadius.circular(18),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: frozen ? null : () => change(d, 1),
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  d['category'],
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(color: ink),
-                                ),
-                              ),
-                              if (qty != null) Text('×$qty'),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            d['title'],
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const Spacer(),
-                          Row(
-                            children: [
-                              Expanded(child: Text(money(d['price']))),
-                              const Icon(Icons.add_circle, color: ink),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget catalog() => DishCatalog(
+    menu: menu,
+    header: widget.kiosk ? null : tableButton(),
+    search: search,
+    category: category,
+    onCategory: (value) => setState(() => category = value),
+    quantity: (d) => basket[d['id']]?['qty'] ?? 0,
+    canAdd: (_) => !frozen,
+    onAdd: (d) => change(d, 1),
+  );
 
   Widget cart() => ColoredBox(
     color: Colors.white,

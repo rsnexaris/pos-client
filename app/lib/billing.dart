@@ -4,10 +4,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'api.dart';
+import 'catalog.dart';
 import 'receipt.dart';
 
-String money(int n) =>
-    '₹${n ~/ 100}${n % 100 == 0 ? '' : '.${(n % 100).toString().padLeft(2, '0')}'}';
+export 'catalog.dart' show money;
 
 Future<String?> paymentMode(BuildContext context, Json order) {
   String selected = 'Cash';
@@ -69,7 +69,25 @@ class _EditorState extends State<TicketEditor> {
       d['id'] as int: Json.from(d),
   };
   late String note = widget.order['note'] ?? '';
-  String search = '';
+  bool get repeat => const ['Ready', 'Served'].contains(widget.order['stage']);
+
+  Future<void> addItems() async {
+    final selected = await Navigator.of(context).push<Map<int, int>>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) =>
+            AddItemsPage(order: widget.order, menu: widget.menu, lines: lines),
+      ),
+    );
+    if (!mounted || selected == null) return;
+    for (final d in widget.menu) {
+      final qty = selected[d['id']] ?? 0;
+      if (qty > 0) change(lines[d['id']] ?? d, qty);
+    }
+  }
+
+  int remaining(Json d) => (d['qty'] as int) - (d['prepared'] as int? ?? 0);
+
   void change(Json d, int delta) => setState(() {
     final id = d['id'] as int;
     final qty = (lines[id]?['qty'] ?? 0) + delta;
@@ -95,9 +113,19 @@ class _EditorState extends State<TicketEditor> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: addItems,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add items'),
+                ),
+              ),
+              if (repeat)
+                const Text('Only extra portions will go to the kitchen.'),
               if (widget.order['stage'] == 'Preparing')
                 const Text(
-                  'Cooking has started. Tell the kitchen about any changes.',
+                  'Prepared portions stay on the bill. Tell the kitchen about changes.',
                 ),
               TextFormField(
                 initialValue: note,
@@ -105,19 +133,24 @@ class _EditorState extends State<TicketEditor> {
                 decoration: const InputDecoration(labelText: 'Kitchen note'),
                 onChanged: (v) => note = v.trim(),
               ),
-              for (final d in lines.values)
+              for (final d in lines.values) ...[
                 Row(
                   children: [
                     Expanded(
                       child: Text(
-                        "${d['title']}\n${money(d['price'] * d['qty'])}",
+                        "${d['title']}\n${money(d['price'] * d['qty'])}"
+                        "${d['prepared'] == null ? '' : "\n${d['prepared']} prepared"}",
                       ),
                     ),
                     IconButton(
                       tooltip: 'Remove one',
-                      onPressed: () => change(d, -1),
+                      onPressed: remaining(d) > 0 ? () => change(d, -1) : null,
                       icon: Icon(
-                        d['qty'] == 1 ? Icons.delete_outline : Icons.remove,
+                        remaining(d) == 0
+                            ? Icons.lock_outline
+                            : d['qty'] == 1
+                            ? Icons.delete_outline
+                            : Icons.remove,
                       ),
                     ),
                     Text("${d['qty']}"),
@@ -128,27 +161,17 @@ class _EditorState extends State<TicketEditor> {
                     ),
                   ],
                 ),
-              TextField(
-                decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.search),
-                  hintText: 'Find items to add',
-                ),
-                onChanged: (v) =>
-                    setState(() => search = v.trim().toLowerCase()),
-              ),
-              if (search.isNotEmpty)
-                for (final d in widget.menu.where(
-                  (d) =>
-                      d['title'].toString().toLowerCase().contains(search) &&
-                      !lines.containsKey(d['id']),
-                ))
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(d['title']),
-                    subtitle: Text(money(d['price'])),
-                    trailing: const Icon(Icons.add),
-                    onTap: () => change(d, 1),
+                if (remaining(d) > 0)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton(
+                      onPressed: () => change(d, -remaining(d)),
+                      child: Text("Unavailable · Remove ${remaining(d)}"),
+                    ),
                   ),
+              ],
+              if (lines.isEmpty)
+                const Text("Add a replacement or cancel this ticket."),
             ],
           ),
         ),
@@ -159,28 +182,56 @@ class _EditorState extends State<TicketEditor> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: lines.isEmpty || lines.length > 50 || total > 100000000
+          onPressed:
+              lines.length > 50 ||
+                  total > 100000000 ||
+                  (repeat && !lines.values.any((d) => remaining(d) > 0))
               ? null
-              : () => Navigator.pop(context, {
-                  for (final k in ['version', 'documentId', 'stage'])
-                    k: widget.order[k],
-                  'seat': widget.order['seat'],
-                  'note': note,
-                  'items': [
-                    for (final d in lines.values)
-                      {
-                        for (final k in [
-                          'id',
-                          'price',
-                          'qty',
-                          'title',
-                          'station',
-                        ])
-                          k: d[k],
-                      },
-                  ],
-                }),
-          child: const Text('Save changes'),
+              : () async {
+                  if (lines.isEmpty) {
+                    final confirmed = await showDialog<bool>(
+                      context: context,
+                      builder: (dialog) => AlertDialog(
+                        title: Text("Cancel ticket #${widget.order['id']}?"),
+                        content: const Text(
+                          "All items are unavailable. Remove this order from the kitchen and close it without payment?",
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(dialog, false),
+                            child: const Text('Keep editing'),
+                          ),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(dialog, true),
+                            child: const Text('Confirm cancellation'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirmed != true || !context.mounted) return;
+                  }
+                  Navigator.pop(context, {
+                    if (lines.isEmpty) 'cancelUnavailable': true,
+                    for (final k in ['version', 'documentId', 'stage'])
+                      k: widget.order[k],
+                    'seat': widget.order['seat'],
+                    'note': note,
+                    'items': [
+                      for (final d in lines.values)
+                        {
+                          for (final k in [
+                            'id',
+                            'price',
+                            'qty',
+                            'title',
+                            'station',
+                          ])
+                            k: d[k],
+                        },
+                    ],
+                  });
+                },
+          child: Text(lines.isEmpty ? 'Cancel ticket' : 'Save changes'),
         ),
       ],
     );

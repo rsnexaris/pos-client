@@ -37,10 +37,8 @@ async function save(ctx, outlet, db) {
     return { number, area: area.trim(), seats, row, column };
   });
   if (layout.length || current.tables.length) {
-    const occupied = await db("sales_tickets as t")
-      .leftJoin("payments as p", "p.ticket_id", "t.id")
-      .where("t.outlet_id", outlet.id)
-      .whereNull("p.id")
+    const occupied = await require("./orders")
+      .unpaid(db, outlet.id)
       .whereNotNull("t.table_number")
       .pluck("t.table_number");
     const missing = occupied.find((id) => !ids.has(id));

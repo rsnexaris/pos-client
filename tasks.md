@@ -130,7 +130,10 @@ Update this file in the same change as each implementation. Check a task after v
 
 ## Ticket changes and billing
 
-- [x] Edit synced open tickets before the first station completes, preserving history and rejecting stale revisions.
+- [x] Edit synced Queued and Preparing tickets, preserving prepared portions, queue order and edit history. Reject stale revisions.
+- [x] Share the full-screen menu grid, search and category filters between the home screen and Add items. Keep additions separate until confirmed.
+- [x] Add new dishes and repeat portions on unpaid tickets through service, with one bill and separate kitchen pickup alerts for later rounds.
+- [x] Remove or replace unavailable portions, reconcile station pickup alerts and allow confirmed cancellation when nothing is prepared.
 - [x] Record Cash, UPI or Card, preserve offline retries and separate the cash tally from all paid bills.
 - [x] Render bill PDFs, add Android WhatsApp sharing and Windows Share, and expose system printing for open and recent paid tickets.
 - [ ] Verify a packaged Windows build, printer drivers and WhatsApp handoff on actual counter devices.

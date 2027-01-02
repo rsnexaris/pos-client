@@ -18,6 +18,7 @@ function menuQuery(db, outletId) {
 
 function unpaid(db, outletId) {
   return db("sales_tickets as t")
+    .whereNotIn("t.id", db("ticket_voids").select("ticket_id"))
     .where("t.outlet_id", outletId)
     .whereNotExists(
       db("payments as p").select("p.id").whereColumn("p.ticket_id", "t.id"),
@@ -50,7 +51,7 @@ async function tickets(db, outletId, paid) {
         db.raw(`CASE WHEN EXISTS(SELECT 1 FROM station_completions c WHERE c.ticket_id=t.id AND c.station_id=l.station_id)
           THEN l.quantity ELSE (SELECT SUM(b.done) FROM prep_batches b WHERE b.ticket_id=t.id AND b.dish_id=l.dish_id) END as prepared`),
         db.raw(
-          "(EXISTS(SELECT 1 FROM station_completions c WHERE c.ticket_id=t.id) OR EXISTS(SELECT 1 FROM prep_batches b WHERE b.ticket_id=t.id AND b.done>0)) as completed",
+          "EXISTS(SELECT 1 FROM station_completions c WHERE c.ticket_id=t.id AND c.station_id=l.station_id) as completed",
         ),
       );
   const rows = await query
@@ -86,8 +87,7 @@ async function tickets(db, outletId, paid) {
           : {
               version: row.version,
               source: row.source,
-              editable:
-                !row.completed && ["Queued", "Preparing"].includes(row.stage),
+              editable: true,
             }),
         createdAt: new Date(row.created_at).toISOString(),
         lines: [],
@@ -99,6 +99,7 @@ async function tickets(db, outletId, paid) {
       title: row.sold_title,
       station: row.name,
       qty: row.quantity,
+      ...(row.completed ? { stationReady: true } : {}),
       ...(row.prepared ? { prepared: row.prepared } : {}),
       price: row.unit_price,
     });
@@ -146,7 +147,7 @@ async function submit(app, ctx, outletId, source, fingerprint, editId) {
     return { id: row.id, total: await totalFor(db, row.id) };
   }
   try {
-    return await app.db.transaction(async ({ trx }) => {
+    return await app.db.transaction(async ({ trx, onCommit }) => {
       const existing = editId ? null : await lookup(trx);
       if (existing) return replay(trx, existing);
       await require("./tables").validate(ctx, trx, outletId, seat);
@@ -163,19 +164,11 @@ async function submit(app, ctx, outletId, source, fingerprint, editId) {
           ticket.document_id !== body.documentId ||
           ticket.version !== body.version ||
           ticket.stage !== body.stage ||
-          !["Queued", "Preparing"].includes(ticket.stage) ||
           (ticket.source === "kiosk" &&
             seat !==
               (ticket.table_number
                 ? "Table " + ticket.table_number
-                : "Takeaway")) ||
-          (await trx("prep_batches")
-            .where({ ticket_id: editId })
-            .where("done", ">", 0)
-            .first()) ||
-          (await trx("station_completions")
-            .where({ ticket_id: editId })
-            .first())
+                : "Takeaway"))
         )
           ctx.throw(409, "Ticket changed or already prepared");
         previous = await trx("ticket_lines")
@@ -219,6 +212,68 @@ async function submit(app, ctx, outletId, source, fingerprint, editId) {
       const total = lines.reduce((sum, l) => sum + l.quantity * l.unitPrice, 0);
       if (total > 100000000) ctx.throw(400, "Order exceeds limit");
       if (editId) {
+        const finished = new Set(
+          await trx("station_completions")
+            .where({ ticket_id: editId })
+            .pluck("station_id"),
+        );
+        const batches = await trx("prep_batches")
+          .where({ ticket_id: editId })
+          .groupBy("dish_id")
+          .select("dish_id")
+          .sum({ done: "done" });
+        for (const old of previous) {
+          const complete = finished.has(old.station_id);
+          const done = complete
+            ? old.quantity
+            : (batches.find((b) => b.dish_id === old.dish_id)?.done ?? 0);
+          const line = lines.find((l) => l.dish === old.dish_id);
+          if (
+            done &&
+            (!line ||
+              line.quantity < done ||
+              line.station !== old.station_id ||
+              line.unitPrice !== old.unit_price ||
+              line.soldTitle !== old.sold_title)
+          )
+            ctx.throw(409, "Prepared portions cannot be changed");
+        }
+        const repeat = ticket.stage === "Ready" || ticket.stage === "Served";
+        const additions = lines.filter(
+          (line) =>
+            line.quantity >
+            (previous.find((old) => old.dish_id === line.dish)?.quantity ?? 0),
+        );
+        if (
+          repeat &&
+          (!additions.length ||
+            seat !==
+              (ticket.table_number
+                ? "Table " + ticket.table_number
+                : "Takeaway"))
+        )
+          ctx.throw(409, "Add items to this table before saving");
+        for (const station_id of new Set(additions.map((l) => l.station))) {
+          if (!finished.has(station_id)) continue;
+          const station = { ticket_id: editId, station_id };
+          // Manual Ready and older versions may not have portion records.
+          const prepared = previous.filter((l) => l.station_id === station_id);
+          for (const l of prepared) {
+            const scope = { ticket_id: editId, dish_id: l.dish_id };
+            const updated = await trx("prep_batches")
+              .where(scope)
+              .update({ done: trx.ref("qty") });
+            if (!updated)
+              await trx("prep_batches").insert({
+                ...scope,
+                qty: l.quantity,
+                done: l.quantity,
+                placed_at: ticket.created_at,
+              });
+          }
+          await trx("pos_pickups").where(station).del();
+          await trx("station_completions").where(station).del();
+        }
         const scope = { ticket_id: editId, version: ticket.version + 1 };
         await trx("ticket_edits").insert({
           ...scope,
@@ -231,10 +286,26 @@ async function submit(app, ctx, outletId, source, fingerprint, editId) {
             lines: previous,
           }),
         });
+        if (!lines.length) {
+          await trx("ticket_voids").insert({
+            ticket_id: editId,
+            reason: "Unavailable",
+            actor: ctx.state.pos.id ?? null,
+            voided_at: Date.now(),
+          });
+          await trx("ticket_edits").where(scope).update({ active: 0 });
+          return {
+            id: editId,
+            version: scope.version,
+            cancelled: true,
+            total: 0,
+          };
+        }
         await trx("sales_tickets")
           .where({ id: editId })
           .update({
             note,
+            ...(repeat ? { stage: "Preparing" } : {}),
             table_number: seat === "Takeaway" ? null : Number(seat.slice(6)),
             updated_at: Date.now(),
           });
@@ -251,6 +322,10 @@ async function submit(app, ctx, outletId, source, fingerprint, editId) {
           true,
         );
         await trx("ticket_edits").where(scope).update({ active: 0 });
+        if (repeat || ticket.stage === "Preparing") {
+          await require("./preparation").reconcile(trx, editId);
+          onCommit(() => require("./notifications").changed(outletId));
+        }
         return { id: editId, total, version: scope.version };
       }
       const { id } = await query(app, "ticket").create({
@@ -339,6 +414,9 @@ async function advance(app, ctx, outletId, id, stage, next, amount, method) {
           "INSERT OR IGNORE INTO station_completions(ticket_id,station_id,ready_at) SELECT DISTINCT ticket_id,station_id,? FROM ticket_lines WHERE ticket_id=?",
           [Date.now(), id],
         );
+        await require("./pickups").capture(trx, id);
+      } else if (next === "Served") {
+        await require("./pickups").serve(trx, id);
       }
     }
     return { stage: next };
@@ -382,4 +460,4 @@ async function move(ctx, outlet, staff) {
     return { id, seat, version: scope.version };
   });
 }
-module.exports = { move, menuQuery, board, submit, advance, totalFor };
+module.exports = { unpaid, move, menuQuery, board, submit, advance, totalFor };

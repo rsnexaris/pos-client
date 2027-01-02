@@ -209,7 +209,17 @@ test("legacy tickets, payments and menus survive normalization", async (t) => {
           assert.equal(order.stage, t.stage);
           assert.equal(order.total, t.total);
           assert.equal(order.seat, t.seat);
-          assert.deepEqual(order.lines, items);
+          const complete = ["Ready", "Served"].includes(t.stage);
+          assert.deepEqual(
+            order.lines,
+            complete
+              ? items.map((line) => ({
+                  ...line,
+                  prepared: line.qty,
+                  stationReady: true,
+                }))
+              : items,
+          );
         }
       }
     }

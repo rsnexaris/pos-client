@@ -11,6 +11,9 @@ module.exports = async function install(trx) {
   await trx.raw(
     "CREATE INDEX IF NOT EXISTS mobile_ticket ON mobile_events(ticket_id)",
   );
+  await trx.raw(`CREATE TABLE IF NOT EXISTS ticket_voids (
+    ticket_id INTEGER PRIMARY KEY REFERENCES sales_tickets(id),
+    reason TEXT NOT NULL, actor INTEGER, voided_at INTEGER NOT NULL)`);
   await require("./stations").install(trx);
   const keys = {
     dish_costs: ["dish_id,created_at"],
@@ -50,8 +53,8 @@ module.exports = async function install(trx) {
   const editing = (
     id,
   ) => `EXISTS(SELECT 1 FROM ticket_edits e JOIN sales_tickets t ON t.id=e.ticket_id
-    WHERE e.ticket_id=${id} AND e.active=1 AND t.stage IN ('Queued','Preparing')
-    AND NOT EXISTS(SELECT 1 FROM station_completions WHERE ticket_id=t.id)
+    WHERE e.ticket_id=${id} AND e.active=1 AND t.stage IN ('Queued','Preparing','Ready','Served')
+    AND NOT EXISTS(SELECT 1 FROM ticket_voids WHERE ticket_id=t.id)
     AND NOT EXISTS(SELECT 1 FROM payments WHERE ticket_id=t.id))`;
   await trx.raw(`CREATE TRIGGER pos_lock_ticket_lines_DELETE BEFORE DELETE ON ticket_lines
     WHEN NOT (${editing("OLD.ticket_id")}) BEGIN SELECT RAISE(ABORT,'Immutable sale record'); END`);
@@ -106,12 +109,13 @@ module.exports = async function install(trx) {
     WHEN OLD.name IS NOT NEW.name AND EXISTS (SELECT 1 FROM ticket_lines WHERE station_id=OLD.id)
     BEGIN SELECT RAISE(ABORT,'Create a new station to preserve sale history'); END`);
   await trx.raw(`CREATE TRIGGER IF NOT EXISTS pos_ticket_state BEFORE UPDATE ON sales_tickets
-    WHEN NEW.outlet_id IS NOT OLD.outlet_id OR NEW.source IS NOT OLD.source OR NEW.request_key IS NOT OLD.request_key
+    WHEN EXISTS(SELECT 1 FROM ticket_voids WHERE ticket_id=OLD.id) OR NEW.outlet_id IS NOT OLD.outlet_id OR NEW.source IS NOT OLD.source OR NEW.request_key IS NOT OLD.request_key
     OR NEW.fingerprint IS NOT OLD.fingerprint OR NOT (
       (NEW.stage=OLD.stage AND NEW.note IS OLD.note
         AND EXISTS(SELECT 1 FROM ticket_edits e WHERE e.ticket_id=OLD.id AND e.active=2)
         AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.ticket_id=OLD.id)) OR
-      (NEW.stage=OLD.stage AND ${editing("OLD.id")}) OR
+      ((NEW.stage=OLD.stage OR (OLD.stage IN ('Ready','Served') AND NEW.stage='Preparing'))
+        AND ${editing("OLD.id")}) OR
       (NEW.table_number IS OLD.table_number AND NEW.note IS OLD.note AND ((OLD.stage='Queued' AND NEW.stage='Preparing')
       OR (OLD.stage='Preparing' AND NEW.stage='Ready') OR (OLD.stage='Ready' AND NEW.stage='Served'))))
     BEGIN SELECT RAISE(ABORT,'Invalid order change'); END`);
