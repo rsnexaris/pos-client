@@ -560,9 +560,9 @@ function Sales({ data, m, open, go }) {
     <>
       <div className="stats">
         <Stat
-          title="Total sales"
+          title="Total collected"
           value={money(m.sales)}
-          caption={total + " paid bills"}
+          caption={total + " paid bills · GST " + money(m.tax)}
         />
         <Stat
           title="Outstanding now"
@@ -692,12 +692,24 @@ function Billing({ data, open, file }) {
           <Download
             file={file + "-payments"}
             rows={[
-              ["Ticket", "Paid (IST)", "Order", "Method", "Amount INR"],
+              [
+                "Ticket",
+                "Paid (IST)",
+                "Order",
+                "Method",
+                "Subtotal INR",
+                "CGST INR",
+                "SGST INR",
+                "Amount INR",
+              ],
               ...paid.map((b) => [
                 b.id,
                 time(b.paidAt),
                 b.seat,
                 b.method,
+                (b.subtotal ?? b.total) / 100,
+                (b.cgst ?? 0) / 100,
+                (b.sgst ?? 0) / 100,
                 b.total / 100,
               ]),
             ]}
@@ -836,11 +848,11 @@ function Costs({ data, m, open, file }) {
         <Stat
           title="Food cost ratio"
           value={
-            !m.sales || m.missing
+            m.sales === m.tax || m.missing
               ? "—"
-              : ((100 * m.cost) / m.sales).toFixed(1) + "%"
+              : ((100 * m.cost) / (m.sales - m.tax)).toFixed(1) + "%"
           }
-          caption="Of paid sales"
+          caption="Of sales before GST"
         />
         <Stat
           title="Estimated balance"
@@ -1300,39 +1312,62 @@ function Tables({ data, save, busy }) {
 }
 function Bill({ b, data }) {
   const paid = !!b.payment;
+  const coastal =
+    data.code === "coastal24" || (!data.code && data.outlet === "Coastal 24");
+  const stamp = new Date(
+    new Date(b.paidAt ?? b.createdAt).getTime() + 19800000,
+  ).toISOString();
+  const price = (n) =>
+    "₹" +
+    (n / 100).toLocaleString("en-IN", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+  const row = (label, value, key = label) => (
+    <div className="line" key={key}>
+      <span>{label}</span>
+      <span>{value}</span>
+    </div>
+  );
   return (
     <section className="receipt">
-      <small>
-        {paid ? "RECEIPT" : "OPEN ORDER"} · #{b.id}
-      </small>
-      <h2>{data.outlet}</h2>
-      <p>
-        {b.seat} · {time(b.paidAt || b.createdAt)} IST
-      </p>
-      {b.lines.map((l) => (
-        <div className="line" key={l.id}>
-          <span>
-            {l.title}
-            <small>
-              {l.qty} × {money(l.price)}
-            </small>
-          </span>
-          {money(l.qty * l.price)}
-        </div>
-      ))}
-      <div className="line">
-        <span>
-          <b>{paid ? "Paid by " + b.method : "Order total"}</b>
-        </span>
-        <strong>{money(b.total)}</strong>
+      <div className="bill-brand">
+        <h2>{data.outlet}</h2>
+        {coastal && (
+          <>
+            <div>a unit of Smera Elite Eateries PVT LTD</div>
+            <div>GSTIN: 29ABNCS7194Q1ZZ</div>
+          </>
+        )}
       </div>
-      {paid ? (
-        <p>Receipt #{b.payment} · No separate tax calculated</p>
-      ) : (
-        <p>
-          {b.stage} {b.note ? " · " + b.note : ""}
-        </p>
+      <hr />
+      {row("Date", stamp.slice(0, 10))}
+      {row("Time (IST)", stamp.slice(11, 19))}
+      {row(paid ? "Receipt No" : "Ticket No", "#" + (b.payment ?? b.id))}
+      {paid && row("Ticket No", "#" + b.id)}
+      {row("Order", b.seat)}
+      {row("Payment", paid ? b.method : "Unpaid")}
+      {!paid && row("OPEN ORDER", b.stage)}
+      {!paid && b.note && <div className="noPrint">{b.note}</div>}
+      <hr />
+      {b.lines.map((l) =>
+        row(l.qty + " × " + l.title, price(l.qty * l.price), l.id),
       )}
+      <div className="bill-summary">
+        <hr />
+        {row("SUBTOTAL", price(b.subtotal ?? b.total))}
+        {b.gstBps > 0 && (
+          <>
+            {row("CGST (" + b.gstBps / 100 + "%)", price(b.cgst))}
+            {row("SGST (" + b.gstBps / 100 + "%)", price(b.sgst))}
+          </>
+        )}
+        <div className="bill-total">
+          {row(paid ? "TOTAL" : "TOTAL DUE", price(b.total))}
+        </div>
+        <hr />
+        <div className="bill-brand">PLEASE VISIT US AGAIN. THANK YOU</div>
+      </div>
       <div className="row noPrint">
         <button className="light" onClick={() => window.print()}>
           Print

@@ -11,8 +11,8 @@ Each outlet has its own menu, POS users, tickets and daily cash totals. Run the 
 
 | Persona | POS access |
 | --- | --- |
-| Cashier | Take orders, advance kitchen and service stages, edit open tickets, move tables, record payments and view the outlet cash total |
-| Captain | Take orders, edit open tickets, move tables, receive station alerts, acknowledge pickup and mark ready tickets served. No cash collection or daily totals |
+| Cashier | Take orders, advance kitchen and service stages, edit open tickets, move tables, print and share running and paid bills, record payments and view the outlet cash total |
+| Captain | Take orders, edit open tickets, move tables, print and share running and paid bills, receive station alerts, acknowledge pickup and mark ready tickets served. No cash collection or daily totals |
 | Kitchen | See and complete routed items separately for each station |
 | Kiosk | With assigned stations or Default counter, prepare kitchen tickets. Without either, browse the menu and place takeaway orders. |
 | StoreAdmin | Read-only daily sales for the assigned outlet |
@@ -83,7 +83,7 @@ Fresh installs populate empty outlets from backend/menus with SEED_MENUS=true. S
 
 - Coastal 24 uses 6-yakshagana-night-A3-front-back.pdf. Eight size-priced seafood dishes start unavailable. Confirm the sale price in paise before enabling each dish. Premium fish upgrades are excluded.
 - Aisir Veg uses Aisiri_Editable_Canva_Menu.pptx (2).pdf from November 10. Sambhar Sadam appears once at ₹60. Breakfast Combo is a single ₹150 item.
-- Station assignments are inferred. Staff must manage availability manually, including Sunday and time-specific specials. Prices are menu subtotals. Coastal 24 specifies GST extra, which this pilot does not calculate.
+- Station assignments are inferred. Staff must manage availability manually, including Sunday and time-specific specials. Prices are menu subtotals. New Coastal 24 tickets add 2.5% CGST and 2.5% SGST. Each component rounds to the nearest paise on the bill subtotal, with ties rounded up. Aisir Veg and tickets already in the database retain their original pricing.
 
 ## Restaurant Office
 
@@ -101,7 +101,7 @@ The outlet picker changes which outlet you manage. The date range covers inclusi
 | Costs | Record dated operating expenses. To correct a mistake, void the entry with a reason and enter the replacement. |
 | Reports | Compare both outlets, review daily sales and product contribution, and download CSV files. |
 
-Enter unit costs before service. The office uses the most recent cost recorded at or before each order. An empty cost is unknown and a zero cost is an explicit estimate. Missing costs suppress the affected estimates. Paid sales use the payment date. Estimated balance deducts the portion costs of the paid items and the operating expenses dated within the range. Do not enter the same ingredients again under operating expenses. No ingredient costs or expenses were assumed. These figures do not implement full accounting or tax reporting.
+Enter unit costs before service. The office uses the most recent cost recorded at or before each order. An empty cost is unknown and a zero cost is an explicit estimate. Missing costs suppress the affected estimates. Paid sales use the payment date. Estimated balance deducts GST, the portion costs of the paid items and the operating expenses dated within the range. Do not enter the same ingredients again under operating expenses. No ingredient costs or expenses were assumed. These figures do not implement full accounting or tax reporting.
 
 The browser app is built from `backend/office/main.jsx`. Run `npm run build:office` in backend after changing the JSX or metrics. The compiled assets are included in `backend/public/office`. Backend changes require a restart. The existing Flutter app continues using the same POS routes.
 
@@ -237,19 +237,19 @@ In **Tickets**, choose **Move table** or **Assign table**. Cashiers and captains
 
 ## Ticket changes, payment and receipts
 
-Upgrade Strapi first and rebuild the cashier and kitchen apps together. Sync outstanding devices and back up SQLite before the upgrade. Rebuild the office bundle with `npm run build:office` in backend. Restart Strapi to install the new payment constraints and edit history. Older clients cannot advance a revised ticket.
+Before the GST upgrade, sync all pending devices and back up SQLite. Upgrade Strapi and rebuild the cashier, captain and kiosk clients together. Refresh each client online before resuming offline service so its cached menu includes the correct tax rate. Rebuild the office bundle with `npm run build:office` in backend. Restart Strapi to install the new payment constraints and edit history. Older clients cannot advance a revised ticket.
 
 1. In the cashier or captain app, open **Tickets** and select **Edit ticket** on a synced, unpaid ticket. Choose **Add items** to open the full-screen menu. Browse the same categories as the home screen or search by dish or category. Tap a dish to add a portion, or tap **−** to remove one. The subtotal shows just the additions. Press **Add to ticket**, review the updated bill, then press **Save changes**. Even Ready or Served tickets can receive another round. The same bill and table stay together. Only extra portions enter the kitchen queue, in the order they were added. Each completed round has its own pickup alert. Use **Move table** for seating changes. Edits require a live connection. Choose **Unavailable · Remove** to remove all unprepared portions of a dish from this ticket only. Search for a replacement and select **Save changes**. Prepared portions stay on the bill. If all items are unavailable and none are prepared, remove them all and confirm **Cancel ticket** to close without payment. Table transfers remain available until payment. Tell the kitchen if cooking already started. Saving keeps the ticket number and records the previous contents. Stale saves require a refresh.
 2. After service choose **Collect payment**, then **Cash**, **UPI** or **Card**. Verify the money was received before confirming. Digital transactions are recorded manually. Cash today excludes UPI and Card, while the paid count includes all methods.
-3. Use **Print bill** on an open ticket or expand **Recent paid bills** for the outlet's last 20 payments. Install the printer's Windows driver or Android print service, select the thermal printer and choose its roll width. The app fits the bill to the printable width up to 76 mm. Bluetooth or USB printers that only accept raw ESC/POS commands require a compatible driver or print service.
+3. Captains and Cashiers can print or share directly from any running ticket in **Tickets**. The bill shows Unpaid until payment. Expand **Recent paid bills** for the last 20 payments or use **Find by ticket number** while online to retrieve an older paid bill from the same outlet. Use the ticket number, which is separate from the receipt number. Install the printer's Windows driver or Android print service, select the thermal printer and choose its roll width. The app fits the bill to the printable width up to 76 mm. Bluetooth or USB printers that only accept raw ESC/POS commands require a compatible driver or print service.
 4. On Android choose **WhatsApp PDF**. Select the recipient and confirm in WhatsApp or WhatsApp Business. On Windows choose **Share PDF** and select WhatsApp if registered in Windows Share. A pending local receipt is marked pending sync. Reprint the synced receipt for the final ticket number.
 
 ## Try a sale
 
-1. At Coastal 24 add two Neer Dosa (2 pcs) at ₹45 each, a Kundapura Chicken Ghee Roast at ₹299 and a Fresh Lime Soda at ₹99. The subtotal is ₹488. On a phone tap Review order.
+1. At Coastal 24 add two Neer Dosa (2 pcs) at ₹45 each, a Kundapura Chicken Ghee Roast at ₹299 and a Fresh Lime Soda at ₹99. The ₹488 subtotal plus ₹12.20 each for CGST and SGST gives ₹512.40. On a phone tap Review order.
 2. Choose a table for dine-in or keep Takeaway. Add a kitchen note. Submit once. Kiosk orders get a collection number and pay at the counter.
 3. On the staff terminal open Tickets. Start cooking, mark ready and mark served. Other terminals refresh every six seconds.
-4. Collect the exact cash amount and confirm. The ticket leaves the open list and cash today increases by ₹488. The day resets at midnight in India.
+4. Collect the exact cash amount and confirm. The ticket leaves the open list and cash today increases by ₹512.40. The day resets at midnight in India.
 5. Mobile staff orders retry automatically. For online-only terminals, retry an unconfirmed submission with the original order key. Check the staff board before re-entering an order.
 
 ## Tests
@@ -269,4 +269,4 @@ This uses a temporary on-disk mobile database and a separate temporary Strapi se
 
 ## Boundaries
 
-Sample prices are final amounts with no separate tax calculation. This pilot records payment after service. It does not issue fiscal invoices or charge a payment provider. Shared role keys and polling are for development only. Windows kiosk mode restricts app features and still requires OS lockdown. Native builds, live networking, accessibility and hardware need verification before service.
+This pilot records payment after service. It does not issue fiscal invoices or charge a payment provider. Shared role keys and polling are for development only. Windows kiosk mode restricts app features and still requires OS lockdown. Native builds, live networking, accessibility and hardware need verification before service.

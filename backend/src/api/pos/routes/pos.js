@@ -7,6 +7,7 @@ module.exports = {
     ["GET", "/pos/station", "station"],
     ["POST", "/pos/station", "station"],
     ["GET", "/pos", "read"],
+    ["GET", "/pos/receipts/:id", "receipt"],
     ["POST", "/pos", "order"],
     ["POST", "/pos/sync", "sync"],
     ["POST", "/pos/:id/table", "move"],

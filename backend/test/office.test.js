@@ -67,7 +67,7 @@ test("sales, expense voids and incomplete cost coverage", () => {
 test("render owner pages, forms and receipt", () => {
   for (const [name, expected] of Object.entries({
     Login: "Open office",
-    Sales: "Total sales",
+    Sales: "Total collected",
     Billing: "Paid bills",
     Products: "Ghee roast",
     Costs: "Power",
@@ -76,7 +76,7 @@ test("render owner pages, forms and receipt", () => {
     Tables: "Save layout",
     ProductForm: "Edit product",
     ExpenseForm: "Record expense",
-    Bill: "Paid by Cash",
+    Bill: "Payment",
   })) {
     const rendered = renderToStaticMarkup(
       React.createElement(views.exports[name], {
@@ -104,4 +104,37 @@ test("open bills in the owner portal have no ticket actions", () => {
       /Move table|Collect payment|Start preparing|Mark ready|Mark served|Edit ticket|Payment mode/,
     );
   }
+});
+
+test("Coastal receipt shows GST, IST and extended prices, with isolated branding", () => {
+  const b = {
+    ...bill,
+    paidAt: Date.parse("2027-01-01T19:30:00Z"),
+    lines: [{ ...dish, qty: 2, price: 51500 }],
+    ...require("../pos/tax").breakdown(103000, 250),
+  };
+  const render = (data, b) =>
+    renderToStaticMarkup(React.createElement(views.exports.Bill, { data, b }));
+  const html = render(data, b);
+  for (const value of [
+    "Coastal 24",
+    "a unit of Smera Elite Eateries PVT LTD",
+    "GSTIN: 29ABNCS7194Q1ZZ",
+    "2027-01-02",
+    "01:00:00",
+    "Cash",
+    "2 × Ghee roast",
+    "₹1,030.00",
+    "CGST (2.5%)",
+    "SGST (2.5%)",
+    "₹1,081.50",
+  ])
+    assert.ok(html.includes(value), value);
+  assert.equal(html.split("₹25.75").length, 3);
+  assert.doesNotMatch(
+    render({ ...data, outlet: "Aisir Veg" }, bill),
+    /GSTIN|Smera|CGST|SGST/,
+  );
+  assert.doesNotMatch(render(data, bill), /CGST|SGST/);
+  assert.equal(metrics({ ...data, bills: [b] }).net, 103000 - 21000 - 5800);
 });

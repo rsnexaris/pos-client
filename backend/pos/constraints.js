@@ -85,7 +85,7 @@ module.exports = async function install(trx) {
       AND NOT EXISTS(SELECT 1 FROM payments WHERE ticket_id=NEW.ticket_id)`,
     payments: `NEW.method IN ('Cash','UPI','Card') AND NEW.paid_at IS NOT NULL AND NEW.amount BETWEEN 1 AND 100000000
       AND EXISTS(SELECT 1 FROM sales_tickets WHERE id=NEW.ticket_id AND stage='Served')
-      AND NEW.amount=(SELECT SUM(quantity*unit_price) FROM ticket_lines WHERE ticket_id=NEW.ticket_id)`,
+      AND NEW.amount=(SELECT SUM(quantity*unit_price) + 2 * CAST((SUM(quantity*unit_price) * coalesce(t.gst_bps,0) + 5000) / 10000 AS INTEGER) FROM ticket_lines JOIN sales_tickets t ON t.id=ticket_id WHERE ticket_id=NEW.ticket_id GROUP BY t.gst_bps)`,
   };
   for (const [table, rule] of Object.entries(rules)) {
     for (const op of ["INSERT", "UPDATE"]) {
@@ -110,7 +110,7 @@ module.exports = async function install(trx) {
     BEGIN SELECT RAISE(ABORT,'Create a new station to preserve sale history'); END`);
   await trx.raw(`CREATE TRIGGER IF NOT EXISTS pos_ticket_state BEFORE UPDATE ON sales_tickets
     WHEN EXISTS(SELECT 1 FROM ticket_voids WHERE ticket_id=OLD.id) OR NEW.outlet_id IS NOT OLD.outlet_id OR NEW.source IS NOT OLD.source OR NEW.request_key IS NOT OLD.request_key
-    OR NEW.fingerprint IS NOT OLD.fingerprint OR NOT (
+    OR NEW.gst_bps IS NOT OLD.gst_bps OR NEW.fingerprint IS NOT OLD.fingerprint OR NOT (
       (NEW.stage=OLD.stage AND NEW.note IS OLD.note
         AND EXISTS(SELECT 1 FROM ticket_edits e WHERE e.ticket_id=OLD.id AND e.active=2)
         AND NOT EXISTS(SELECT 1 FROM payments p WHERE p.ticket_id=OLD.id)) OR

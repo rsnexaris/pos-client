@@ -1,6 +1,7 @@
 const sum = (rows, f) => rows.reduce((n, r) => n + f(r), 0);
 function metrics({ bills, expenses, orders }) {
   const sales = sum(bills, (b) => b.total),
+    tax = sum(bills, (b) => (b.cgst || 0) + (b.sgst || 0)),
     spend = sum(
       expenses.filter((e) => !e.voidReason),
       (e) => e.amount,
@@ -30,10 +31,11 @@ function metrics({ bills, expenses, orders }) {
   }
   return {
     sales,
+    tax,
     spend,
     missing,
     cost: missing ? null : cost,
-    net: missing ? null : sales - cost - spend,
+    net: missing ? null : sales - tax - cost - spend,
     outstanding: sum(orders, (o) => o.total),
     items: [...byDish.values()].sort((a, b) => b.sales - a.sales),
     byDay,

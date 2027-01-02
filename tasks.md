@@ -168,3 +168,10 @@ Update this file in the same change as each implementation. Check a task after v
 - [x] Stage a Windows launcher and Inno Setup definition with the Flutter source bundle.
 - [x] Package Flutter release files and architecture-specific Visual C++ runtime DLLs into one per-user installer with shortcuts and uninstall support.
 - [ ] Compile on Windows and verify installation, launch, upgrade and removal on a clean target PC.
+
+## Coastal 24 receipts
+
+- [x] Show the company name, GSTIN, item quantities, line amounts and tax breakdown on printed bills and shared PDFs.
+- [x] Apply 2.5% CGST and 2.5% SGST to new Coastal 24 tickets across checkout, edits, offline sync, payment validation and Office reports. Preserve older totals and Aisir Veg pricing.
+- [x] Verify the ₹1,030 sample, test offline payments and run the upgrade against a disposable database copy.
+- [x] Allow Captains and Cashiers to print and share running and paid bills, including older paid tickets by number. Restrict lookup to the current outlet and preserve Cashier-only payment collection.

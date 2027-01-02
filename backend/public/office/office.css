@@ -682,3 +682,25 @@ dialog h2 {
 .floor-grid button.occupied {background:#ffebc6; color:#704400}
 .floor-grid small {display:block; color:inherit}
 @media(max-width:850px){.table-line{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.receipt {
+  max-width: 410px;
+  margin: auto;
+  color: #111;
+  font: 15px/1.45 ui-monospace, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.receipt .bill-brand { text-align: center; font-size: .9em; }
+.receipt h2 { font-size: 1.65em; margin: 0 0 .3em; }
+.receipt hr { border: 0; border-top: 1px dashed currentColor; margin: .8em 0; }
+.receipt .line { align-items: baseline; padding: .18em 0; border: 0; break-inside: avoid; }
+.receipt .line span:last-child { flex: 0 0 auto; text-align: right; max-width: 55%; }
+.bill-total { font-weight: 800; font-size: 1.18em; }
+.bill-summary { break-inside: avoid; }
+@media print {
+  @page { margin: 3mm; }
+  .receipt { max-width: 72mm; color: black; font-size: 9pt; }
+  dialog[open] { max-width: none; }
+  dialog fieldset { margin: 0; padding: 0; min-width: 0; }
+}

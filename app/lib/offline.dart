@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:sqflite_common/sqlite_api.dart';
 
 import 'api.dart';
+import 'tax.dart';
 
 String _digest(String s) => sha256.convert(utf8.encode(s)).toString();
 String _id() {
@@ -273,6 +274,9 @@ class OfflinePos extends PosApi {
   @override
   Future<Json> call([Json? body, String suffix = '']) async {
     if (locked) throw Rejected(401);
+    if (body == null && suffix.startsWith('/receipts/')) {
+      return super.call(null, suffix);
+    }
     if (body == null) return db.transaction(_view);
     // Edits require a live revision check against the kitchen board.
     if (suffix.endsWith('/edit') || suffix.endsWith('/table')) {
@@ -323,14 +327,20 @@ class OfflinePos extends PosApi {
               'station': l['station'],
             },
         ];
-        final total = lines.fold<int>(
+        final subtotal = lines.fold<int>(
           0,
           (s, l) => s + (l['price'] * l['qty']) as int,
         );
+        final gstBps = _decode(p['snapshot'])['gstBps'] as int? ?? 0;
+        final total = billTotal(subtotal, gstBps);
         if (total > 100000000) throw Rejected(400);
         order = {
           'id': 'L-${ref.substring(0, 8)}',
           'stage': 'Queued',
+          'subtotal': subtotal,
+          'gstBps': gstBps,
+          'cgst': componentTax(subtotal, gstBps),
+          'sgst': componentTax(subtotal, gstBps),
           'total': total,
           'seat': body['seat'],
           'note': body['note'],

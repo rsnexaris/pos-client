@@ -22,6 +22,7 @@ function protect(handler) {
       if (
         handler !== actions.update &&
         handler !== actions.read &&
+        handler !== actions.receipt &&
         handler !== actions.order &&
         handler !== actions.edit &&
         handler !== actions.move &&
@@ -45,6 +46,7 @@ module.exports = {
   station: require("../../../../pos/stations").display,
   sync: protect(require("../../../../pos/sync")),
   read: protect(actions.read),
+  receipt: protect(actions.receipt),
   order: protect(actions.order),
   move: protect(actions.move),
   edit: protect(actions.edit),

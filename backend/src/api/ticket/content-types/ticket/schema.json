@@ -17,6 +17,7 @@
       "target": "api::outlet.outlet",
       "useJoinTable": false
     },
+    "gstBps": { "type": "integer", "min": 0, "max": 250, "private": true, "visible": false },
     "source": {
       "type": "enumeration",
       "required": true,

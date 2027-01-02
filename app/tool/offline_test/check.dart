@@ -85,6 +85,7 @@ Future<void> main() async {
     var pos = await login();
     final d = (await pos.call())['menu'].first;
     final price = d['price'] as int;
+    final gross = price * 2 + 2 * ((price * 2 + 20) ~/ 40);
     Json order(String key) => {
       'key': key,
       'seat': 'Table 4',
@@ -113,7 +114,7 @@ Future<void> main() async {
     for (final stage in ['Queued', 'Preparing', 'Ready', 'Served']) {
       await pos.call({
         'stage': stage,
-        if (stage == 'Served') 'cash': price * 2,
+        if (stage == 'Served') 'cash': gross,
       }, '/$a');
     }
     await pos.call(order(b));
@@ -125,7 +126,7 @@ Future<void> main() async {
       cached['pending'] == 6 &&
           cached['pendingPaid'].length == 1 &&
           cached['draft'] == null &&
-          cached['localCash'] == price * 2 &&
+          cached['localCash'] == gross &&
           cached['orders'].length == 1,
       'reopen queued cash',
     );
@@ -151,7 +152,7 @@ Future<void> main() async {
     await Future.wait([pos.sync(), pos.sync()]);
     final partial = await pos.call();
     check(
-      pos.offline && partial['cash'] == price * 2 && partial['pending'] == 0,
+      pos.offline && partial['cash'] == gross && partial['pending'] == 0,
       'payment acknowledged but refresh lost',
     );
     failRead = false;
@@ -159,7 +160,7 @@ Future<void> main() async {
     final synced = await pos.call();
     check(
       synced['pending'] == 0 &&
-          synced['cash'] == price * 2 &&
+          synced['cash'] == gross &&
           synced['orders'].single['id'] is int,
       'replay',
     );
@@ -204,7 +205,7 @@ Future<void> main() async {
         await pos.call({
           'stage': stage,
           'version': 2,
-          if (stage == 'Served') ...{'amount': price * 2, 'method': method},
+          if (stage == 'Served') ...{'amount': gross, 'method': method},
         }, '/$key');
       }
       final waiting = await pos.call();
@@ -219,7 +220,7 @@ Future<void> main() async {
       await pos.sync();
       final done = await pos.call();
       check(
-        done['cash'] == price * 2 &&
+        done['cash'] == gross &&
             done['pending'] == 0 &&
             done['receipts'].first['method'] == method &&
             done['receipts'].first['seat'] == 'Table 8',

@@ -6,15 +6,12 @@ import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 
 import 'api.dart';
+import 'tax.dart';
 
 // Rasterize once with Flutter's font fallback so the rupee sign and local
 // scripts look the same in the PDF and on printer drivers without those fonts.
 const billWidth = 576;
-Future<Uint8List> renderBill(
-  String outlet,
-  Json order,
-  String Function(int) money,
-) async {
+Future<Uint8List> renderBill(String outlet, Json order) async {
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder)
     ..drawColor(const Color(0xffffffff), BlendMode.src);
@@ -58,39 +55,59 @@ Future<Uint8List> renderBill(
 
   void rule() {
     y += 6;
-    canvas.drawLine(Offset(18, y), Offset(558, y), Paint()..strokeWidth = 2);
+    final pen = Paint()..strokeWidth = 2;
+    for (double x = 18; x < 558; x += 15) {
+      canvas.drawLine(Offset(x, y), Offset(x + 9, y), pen);
+    }
     y += 12;
   }
 
   final paid = order['stage'] == 'Paid';
-  row(outlet, bold: true, size: 34, center: true);
-  row(
-    "${paid ? 'Receipt' : 'Unpaid bill'} #${order['id']} · ${order['seat']}",
-    center: true,
-  );
+  row(outlet, bold: true, size: 36, center: true);
+  if (outlet == 'Coastal 24') {
+    row('a unit of Smera Elite Eateries PVT LTD', center: true, size: 22);
+    row('GSTIN: 29ABNCS7194Q1ZZ', center: true, size: 23);
+  }
+  rule();
   final time = DateTime.tryParse(order['paidAt'] ?? order['createdAt'] ?? '')
       ?.toUtc()
       .add(const Duration(minutes: 330));
   if (time != null) {
-    row('${time.toString().substring(0, 16)} IST', center: true, size: 22);
+    row('Date', amount: time.toString().substring(0, 10));
+    row('Time (IST)', amount: time.toString().substring(11, 19));
   }
+  row(
+    paid && order['payment'] != null ? 'Receipt No' : 'Ticket No',
+    amount: "#${order['payment'] ?? order['id']}",
+  );
+  if (paid && order['payment'] != null) {
+    row('Ticket No', amount: "#${order['id']}");
+  }
+  row('Order', amount: order['seat']);
+  row('Payment', amount: paid ? (order['method'] ?? 'Paid') : 'Unpaid');
   if ((order['pending'] ?? 0) > 0) row('Pending sync', center: true);
   rule();
   for (final l in order['lines']) {
-    row(l['title'], bold: true);
     row(
-      "${l['qty']} × ${money(l['price'])}",
-      amount: money(l['qty'] * l['price']),
+      "${l['qty']} × ${l['title']}",
+      amount: receiptMoney(l['qty'] * l['price']),
     );
   }
   rule();
+  row('SUBTOTAL', amount: receiptMoney(order['subtotal'] ?? order['total']));
+  if ((order['gstBps'] ?? 0) > 0) {
+    final rate = order['gstBps'] / 100;
+    row('CGST ($rate%)', amount: receiptMoney(order['cgst']));
+    row('SGST ($rate%)', amount: receiptMoney(order['sgst']));
+  }
   row(
-    paid ? "Paid · ${order['method'] ?? 'Cash'}" : "Total due",
-    amount: money(order['total']),
+    paid ? 'TOTAL' : 'TOTAL DUE',
+    amount: receiptMoney(order['total']),
     bold: true,
-    size: 29,
+    size: 30,
   );
-  row('Thank you', center: true, size: 22);
+  rule();
+  row('PLEASE VISIT US AGAIN. THANK YOU', center: true, size: 21);
   final picture = recorder.endRecording();
   final height = y.ceil() + 18;
   final image = await picture.toImage(billWidth, height);

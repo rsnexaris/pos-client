@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'api.dart';
+import 'tax.dart';
 import 'catalog.dart';
 import 'receipt.dart';
 
@@ -21,9 +22,13 @@ Future<String?> paymentMode(BuildContext context, Json order) {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              money(order['total']),
+              receiptMoney(order['total']),
               style: Theme.of(context).textTheme.headlineMedium,
             ),
+            if ((order['gstBps'] ?? 0) > 0)
+              Text(
+                "Subtotal ${receiptMoney(order['subtotal'])}\nCGST ${receiptMoney(order['cgst'])} · SGST ${receiptMoney(order['sgst'])}",
+              ),
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
@@ -99,11 +104,12 @@ class _EditorState extends State<TicketEditor> {
   });
   @override
   Widget build(BuildContext context) {
-    final total = lines.values.fold<int>(
+    final subtotal = lines.values.fold<int>(
       0,
       (sum, l) => sum + (l['price'] * l['qty']) as int,
     );
 
+    final total = billTotal(subtotal, widget.order['gstBps'] ?? 0);
     return AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
       title: Text("Edit #${widget.order['id']} · ${money(total)}"),
@@ -245,7 +251,7 @@ class BillActions extends StatelessWidget {
   Future<void> send(BuildContext context, bool share) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final image = await renderBill(outlet, order, money);
+      final image = await renderBill(outlet, order);
       if (!context.mounted) return;
       await const MethodChannel('restaurant/bills')
           .invokeMethod<void>(share ? 'share' : 'print', {
@@ -283,6 +289,95 @@ class BillActions extends StatelessWidget {
         onPressed: () => send(context, true),
         icon: const Icon(Icons.share_outlined),
         label: Text(Platform.isWindows ? 'Share PDF' : 'WhatsApp PDF'),
+      ),
+    ],
+  );
+}
+
+class PaidBillLookup extends StatefulWidget {
+  const PaidBillLookup(this.api, this.outlet, {super.key});
+  final PosApi api;
+  final String outlet;
+
+  @override
+  State<PaidBillLookup> createState() => _PaidBillLookupState();
+}
+
+class _PaidBillLookupState extends State<PaidBillLookup> {
+  String number = '';
+  bool loading = false;
+  Json? bill;
+  String? error;
+
+  Future<void> findBill() async {
+    final id = int.tryParse(number.trim());
+    if (loading) return;
+    if (id == null || id < 1) {
+      setState(() => error = 'Enter a valid ticket number.');
+      return;
+    }
+    setState(() {
+      loading = true;
+      error = null;
+      bill = null;
+    });
+    try {
+      final result = await widget.api.call(null, '/receipts/$id');
+      if (mounted) setState(() => bill = result);
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => error = e is Rejected && e.status == 404
+              ? 'No paid ticket #$id at this outlet.'
+              : 'Could not load the bill. Check your connection and sign-in.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Find paid bill'),
+    scrollable: true,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TextField(
+          autofocus: true,
+          enabled: !loading,
+          keyboardType: TextInputType.number,
+          textInputAction: TextInputAction.search,
+          decoration: InputDecoration(
+            labelText: 'Ticket number',
+            errorText: error,
+            errorMaxLines: 3,
+          ),
+          onSubmitted: (_) => findBill(),
+          onChanged: (value) => setState(() {
+            number = value;
+            bill = null;
+            error = null;
+          }),
+        ),
+        if (bill case final b?) ...[
+          const SizedBox(height: 16),
+          Text(
+            "#${b['id']} · ${b['seat']} · ${b['method']} · ${receiptMoney(b['total'])}",
+          ),
+          BillActions(widget.outlet, b),
+        ],
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Close'),
+      ),
+      FilledButton(
+        onPressed: loading ? null : findBill,
+        child: Text(loading ? 'Searching…' : 'Search'),
       ),
     ],
   );

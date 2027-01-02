@@ -8,6 +8,7 @@ import 'package:flutter/services.dart'
 import 'package:material_ui/material_ui.dart';
 
 import 'api.dart';
+import 'tax.dart';
 import 'connect.dart';
 import 'offline.dart';
 import 'tables.dart';
@@ -226,7 +227,9 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
   int cash = 0, count = 0, page = 0, revision = 0;
   bool busy = false, loaded = false;
   bool get frozen => busy || pending != null || store?.locked == true;
-  int get total =>
+  int gstBps = 0;
+  int get total => billTotal(subtotal, gstBps);
+  int get subtotal =>
       basket.values.fold(0, (sum, d) => sum + (d['qty'] * d['price']) as int);
   @override
   void initState() {
@@ -290,6 +293,7 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
         tables = List<Json>.from(data['tables'] ?? []);
         receipts = List<Json>.from(data['receipts'] ?? []);
         pendingPaid = List<Json>.from(data['pendingPaid'] ?? []);
+        gstBps = data['gstBps'] ?? 0;
         outletName = data['outletName'] ?? 'Restaurant POS';
         menu = List<Json>.from(data['menu']);
         orders = List<Json>.from(data['orders'] ?? []);
@@ -807,6 +811,10 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
             ),
           ),
           if (!widget.kiosk && tables.isNotEmpty && page == 2) tableButton(),
+          if (gstBps > 0 && subtotal > 0)
+            Text(
+              'Subtotal ${receiptMoney(subtotal)} · CGST + SGST ${receiptMoney(total - subtotal)}',
+            ),
           if (pending != null && !busy)
             const Text("Receipt unconfirmed. Retry this same order."),
           SizedBox(
@@ -873,10 +881,18 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
             'Cash awaiting sync today · ${money(localCash)}',
             style: const TextStyle(fontWeight: FontWeight.bold),
           ),
-        if (!captain && receipts.isNotEmpty)
+        if (receipts.isNotEmpty)
           ExpansionTile(
             title: const Text('Recent paid bills'),
             children: [
+              TextButton.icon(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => PaidBillLookup(widget.api, outletName),
+                ),
+                icon: const Icon(Icons.search),
+                label: const Text('Find by ticket number'),
+              ),
               for (final bill in receipts)
                 ListTile(
                   title: Text(
@@ -1002,7 +1018,7 @@ class _CounterState extends State<Counter> with WidgetsBindingObserver {
                       icon: const Icon(Icons.edit_outlined),
                       label: const Text('Edit ticket'),
                     ),
-                  if (!captain) BillActions(outletName, o),
+                  BillActions(outletName, o),
                   const SizedBox(height: 12),
                   Row(
                     children: [

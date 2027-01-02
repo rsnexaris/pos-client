@@ -3,6 +3,7 @@ import "package:material_ui/material_ui.dart";
 import 'dart:convert';
 
 import 'package:restaurant_pos/receipt.dart';
+import 'package:restaurant_pos/tax.dart';
 import 'package:restaurant_pos/billing.dart';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +15,13 @@ import 'package:restaurant_pos/main.dart';
 import 'package:restaurant_pos/connect.dart';
 
 void main() {
+  test('Receipt amounts use per-component rounding and Indian grouping', () {
+    expect(componentTax(103000, 250), 2575);
+    expect(receiptMoney(billTotal(103000, 250)), '₹1,081.50');
+    expect(receiptMoney(billTotal(12345600, 0)), '₹1,23,456.00');
+    expect(billTotal(1020, 250), 1072);
+  });
+
   testWidgets('Add new dishes and repeat a served dish on one bill', (
     tester,
   ) async {
@@ -344,6 +352,72 @@ void main() {
     },
   );
 
+  for (final role in ['Captain', 'Cashier']) {
+    testWidgets('$role can print and share running, recent and older bills', (
+      tester,
+    ) async {
+      final paid = {
+        'id': 8,
+        'stage': 'Paid',
+        'seat': 'Table 1',
+        'method': 'UPI',
+        'total': 1500,
+        'lines': [
+          {'title': 'Coffee', 'price': 1500, 'qty': 1},
+        ],
+      };
+      final client = MockClient((r) async {
+        expect(r.method, 'GET');
+        if (r.url.path == '/api/pos/receipts/42') {
+          return Response(jsonEncode({...paid, 'id': 42}), 200);
+        }
+        return Response(
+          jsonEncode({
+            'persona': role,
+            'menu': [],
+            'receipts': [paid],
+            'orders': [
+              {...paid, 'stage': 'Served', 'id': 9},
+            ],
+          }),
+          200,
+        );
+      });
+      await tester.pumpWidget(
+        Restaurant(PosApi('http://localhost', 'test', client)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tickets (1)'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Collect payment'),
+        role == 'Cashier' ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.textContaining('Cash today'),
+        role == 'Cashier' ? findsOneWidget : findsNothing,
+      );
+      await tester.tap(find.text('Recent paid bills'));
+      await tester.pumpAndSettle();
+      expect(find.text('Print bill'), findsNWidgets(2));
+      expect(find.byIcon(Icons.share_outlined), findsNWidgets(2));
+      await tester.tap(find.text('Find by ticket number'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '42');
+      await tester.tap(find.text('Search'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('#42 · Table 1'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(PaidBillLookup),
+          matching: find.byIcon(Icons.share_outlined),
+        ),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   for (final role in ['StoreAdmin', 'BusinessOwner', 'Captain', 'Cashier']) {
     testWidgets('$role sees only permitted ticket actions', (tester) async {
       Json? edit;
@@ -399,10 +473,8 @@ void main() {
         await tester.tap(find.text('Tickets (1)'));
         await tester.pumpAndSettle();
         expect(find.text('Move table'), findsOneWidget);
-        expect(
-          find.text('Print bill'),
-          role == 'Captain' ? findsNothing : findsOneWidget,
-        );
+        expect(find.text('Print bill'), findsOneWidget);
+        expect(find.byIcon(Icons.share_outlined), findsOneWidget);
         expect(
           find.text('Start cooking'),
           role == 'Captain' ? findsNothing : findsOneWidget,
@@ -561,7 +633,7 @@ void main() {
         'lines': [
           {'title': 'Dosa', 'price': 9900, 'qty': 1},
         ],
-      }, money),
+      }),
     );
     expect(gray!.contains(0), isTrue);
     final pdf = latin1.decode(billPdf(gray));

@@ -5,6 +5,21 @@ const { menuQuery, board, submit, advance } = require("./orders");
 module.exports = {
   move: require("./orders").move,
   pickup: require("./pickups").pickup,
+  receipt: async (ctx, outlet) => {
+    if (!["Captain", "Cashier"].includes(ctx.state.pos.persona))
+      ctx.throw(403, "Staff bills only");
+    const id = Number(ctx.params.id);
+    if (!Number.isSafeInteger(id) || id < 1)
+      ctx.throw(400, "Invalid ticket number");
+    const [receipt] = await require("./orders").tickets(
+      strapi.db.connection,
+      outlet.id,
+      true,
+      id,
+    );
+    if (!receipt) ctx.throw(404, "Paid ticket not found");
+    ctx.body = receipt;
+  },
   read: async (ctx, outlet, staff) => {
     ctx.body = await strapi.db.transaction(async ({ trx }) => {
       const user = ctx.state.pos;
@@ -13,7 +28,11 @@ module.exports = {
       const summary = reporting
         ? { orders: [] }
         : staff
-          ? await board(trx, outlet.id, user.persona === "Cashier")
+          ? await board(
+              trx,
+              outlet.id,
+              ["Captain", "Cashier"].includes(user.persona),
+            )
           : {};
       if (staff && !reporting)
         summary.tables = (
@@ -21,7 +40,6 @@ module.exports = {
         ).tables;
       if (user.persona === "Captain") {
         delete summary.cash;
-        delete summary.receipts;
         delete summary.count;
         summary.alerts = await require("./pickups").alerts(trx, outlet);
       }
@@ -52,6 +70,7 @@ module.exports = {
           : {}),
         outlet: outlet.code,
         outletName: outlet.name,
+        gstBps: require("./tax").rateFor(outlet.code),
         menu,
         ...summary,
       };
@@ -95,7 +114,7 @@ module.exports = {
     ctx.body = await submit(
       strapi,
       ctx,
-      outlet.id,
+      outlet,
       staff ? "staff" : "kiosk",
       fingerprint,
       editId,

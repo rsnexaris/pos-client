@@ -1,3 +1,4 @@
+const gross = (n) => n + 2 * Math.round(n / 40);
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Duplex } = require("node:stream");
@@ -119,7 +120,7 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
     },
   );
   const saved = await call(200, payload);
-  assert.equal(saved.total, 48800);
+  assert.equal(saved.total, 51240);
   await t.test(
     "Content Manager shows outlets and protected ticket details",
     async () => {
@@ -171,7 +172,7 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
       assert.equal(order.outlet.code, "coastal24");
       assert.equal(
         order.lines.reduce((n, l) => n + l.quantity * l.unitPrice, 0),
-        saved.total,
+        48800,
       );
       await assert.rejects(
         app.documents(uid).update({
@@ -412,7 +413,7 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
       await owner("/products", edit);
       await owner("/products", edit, 409);
       for (const stage of ["Queued", "Preparing", "Ready", "Served"])
-        await call(200, { stage, cash: 29000 }, "/" + ticket.id);
+        await call(200, { stage, cash: 30450 }, "/" + ticket.id);
       const input = {
         key: randomBytes(16).toString("hex"),
         date: today,
@@ -427,7 +428,7 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
       assert.deepEqual(
         after.comparison.map((c) => [c.code, c.bills, c.sales, c.spend]),
         [
-          ["coastal24", 2, 77800, 12500],
+          ["coastal24", 2, 81690, 12500],
           ["aisirveg", 1, 20000, 0],
         ],
       );
@@ -807,7 +808,10 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
           ...["Queued", "Preparing", "Ready", "Served"].map((stage, i) => ({
             key: uid(),
             at: at + 1000 * (i + 1),
-            body: { stage, ...(i === 3 ? { cash: dish.price * 2 } : {}) },
+            body: {
+              stage,
+              ...(i === 3 ? { cash: gross(dish.price * 2) } : {}),
+            },
           })),
         ],
       };
@@ -983,6 +987,18 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
       const view = await read(token);
       assert.equal(view.cash, undefined);
       assert.equal(view.persona, "Captain");
+      assert.equal(view.count, undefined);
+      assert.ok(view.receipts.some((b) => b.id === vegReport.receipts[0].id));
+      const receiptPath = "/receipts/" + vegReport.receipts[0].id;
+      for (const key of [token, cashier]) {
+        const paid = await call(200, null, receiptPath, key);
+        assert.equal(paid.stage, "Paid");
+        assert.equal(paid.total, vegReport.receipts[0].total);
+        assert.equal(paid.lines.length, 2);
+        await call(404, null, "/receipts/" + saved.id, key);
+      }
+      await call(403, null, receiptPath, "veg-guest");
+      await call(403, null, receiptPath, await login("Store"));
       assert.ok(!JSON.stringify(view).includes(passkey));
       await call(403, { events: [] }, "/sync", token);
       const order = await call(
@@ -1376,7 +1392,7 @@ test("staff and kiosk flows through HTTP, Strapi and isolated SQLite", async (t)
         await call(409, edit, url + "/edit");
         await call(409, { stage: "Queued" }, url);
         const updated = await find();
-        assert.equal(updated.total, dish.price * 2);
+        assert.equal(updated.total, gross(dish.price * 2));
         assert.equal(updated.seat, "Table 5");
         assert.equal(updated.note, "Less salt");
         assert.equal(updated.version, 1);

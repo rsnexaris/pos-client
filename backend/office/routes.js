@@ -107,6 +107,7 @@ async function report(ctx, outlet, db) {
     .select(
       "t.id",
       "t.source",
+      "t.gst_bps",
       "t.table_number",
       "t.created_at",
       "t.note",
@@ -136,6 +137,7 @@ async function report(ctx, outlet, db) {
         payment: r.payment,
         paidAt: r.paid_at,
         method: r.method,
+        gstBps: r.gst_bps,
         total: r.amount,
         lines: [],
       });
@@ -160,7 +162,13 @@ async function report(ctx, outlet, db) {
     layout: await require("../pos/tables").read(db, outlet.id),
     devices: await require("../pos/stations").list(db, outlet),
     expenses,
-    bills: [...bills.values()],
+    bills: [...bills.values()].map((b) => ({
+      ...require("../pos/tax").breakdown(
+        b.lines.reduce((n, l) => n + l.price * l.qty, 0),
+        b.gstBps,
+      ),
+      ...b,
+    })),
     categories: await db("menu_categories").orderBy("name").pluck("name"),
     stations: await db("kitchen_stations").orderBy("name").pluck("name"),
     expenseCategories: await db("expense_categories")

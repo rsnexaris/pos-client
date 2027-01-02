@@ -1,4 +1,5 @@
 "use strict";
+const { breakdown, rateFor } = require("./tax");
 const { query } = require("./catalog");
 
 function menuQuery(db, outletId) {
@@ -31,7 +32,7 @@ function version(db) {
   );
 }
 
-async function tickets(db, outletId, paid) {
+async function tickets(db, outletId, paid, ticketId) {
   const query = paid
     ? db("sales_tickets as t")
         .join("payments as p", "p.ticket_id", "t.id")
@@ -40,11 +41,14 @@ async function tickets(db, outletId, paid) {
           db("payments as r")
             .join("sales_tickets as b", "b.id", "r.ticket_id")
             .where("b.outlet_id", outletId)
+            .modify((q) => {
+              if (ticketId != null) q.where("b.id", ticketId);
+            })
             .select("r.id")
             .orderBy("r.id", "desc")
             .limit(20),
         )
-        .select("p.method", "p.paid_at")
+        .select("p.method", "p.paid_at", "p.id as payment")
         .orderBy("p.id", "desc")
     : unpaid(db, outletId).select(
         version(db),
@@ -61,6 +65,7 @@ async function tickets(db, outletId, paid) {
       "t.id",
       "t.table_number",
       "t.document_id",
+      "t.gst_bps",
       "t.note",
       "t.source",
       "t.stage",
@@ -77,13 +82,18 @@ async function tickets(db, outletId, paid) {
     if (!orders.has(row.id))
       orders.set(row.id, {
         id: row.id,
+        gstBps: row.gst_bps,
         documentId: row.document_id,
         seat:
           row.table_number === null ? "Takeaway" : "Table " + row.table_number,
         note: row.note,
         stage: paid ? "Paid" : row.stage,
         ...(paid
-          ? { method: row.method, paidAt: new Date(row.paid_at).toISOString() }
+          ? {
+              payment: row.payment,
+              method: row.method,
+              paidAt: new Date(row.paid_at).toISOString(),
+            }
           : {
               version: row.version,
               source: row.source,
@@ -105,7 +115,10 @@ async function tickets(db, outletId, paid) {
     });
     order.total += row.quantity * row.unit_price;
   }
-  return [...orders.values()];
+  return [...orders.values()].map((o) => ({
+    ...o,
+    ...breakdown(o.total, o.gstBps),
+  }));
 }
 
 async function board(db, outletId, includeReceipts = false) {
@@ -131,13 +144,17 @@ async function board(db, outletId, includeReceipts = false) {
 
 async function totalFor(db, id) {
   const row = await db("ticket_lines")
+    .join("sales_tickets as t", "t.id", "ticket_lines.ticket_id")
     .where({ ticket_id: id })
+    .groupBy("t.gst_bps")
+    .select("t.gst_bps")
     .select(db.raw("SUM(quantity * unit_price) as total"))
     .first();
-  return row.total;
+  return breakdown(row.total, row.gst_bps).total;
 }
 
-async function submit(app, ctx, outletId, source, fingerprint, editId) {
+async function submit(app, ctx, outlet, source, fingerprint, editId) {
+  const outletId = outlet.id;
   const { key, seat, items, note = "" } = ctx.request.body;
   const scope = { outlet_id: outletId, source, request_key: key };
   const lookup = (db) => db("sales_tickets").where(scope).first();
@@ -209,7 +226,12 @@ async function submit(app, ctx, outletId, source, fingerprint, editId) {
           quantity: qty,
         };
       });
-      const total = lines.reduce((sum, l) => sum + l.quantity * l.unitPrice, 0);
+      const gstBps = editId ? ticket.gst_bps : rateFor(outlet.code);
+      const subtotal = lines.reduce(
+        (sum, l) => sum + l.quantity * l.unitPrice,
+        0,
+      );
+      const { total } = breakdown(subtotal, gstBps);
       if (total > 100000000) ctx.throw(400, "Order exceeds limit");
       if (editId) {
         const finished = new Set(
@@ -332,6 +354,7 @@ async function submit(app, ctx, outletId, source, fingerprint, editId) {
         data: {
           ...(ctx.recordedAt ? { createdAt: ctx.recordedAt } : {}),
           requestKey: key,
+          gstBps,
           fingerprint,
           outlet: outletId,
           source,
@@ -460,4 +483,13 @@ async function move(ctx, outlet, staff) {
     return { id, seat, version: scope.version };
   });
 }
-module.exports = { unpaid, move, menuQuery, board, submit, advance, totalFor };
+module.exports = {
+  tickets,
+  unpaid,
+  move,
+  menuQuery,
+  board,
+  submit,
+  advance,
+  totalFor,
+};
